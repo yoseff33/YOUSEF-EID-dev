@@ -952,7 +952,6 @@
           ${terms}
           <div class="print-footer">
             ${Utils.escapeHtml(BUSINESS.name)} — السجل التجاري <span dir="ltr">${Utils.escapeHtml(BUSINESS.commercialRegistration)}</span>
-            <br>تاريخ ووقت الطباعة: <span dir="ltr">${Utils.escapeHtml(Utils.formatDateTime(new Date().toISOString()))}</span>
           </div>
         </div>`;
 
