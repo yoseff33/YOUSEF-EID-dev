@@ -40,6 +40,19 @@
       استخدم النسخة الاحتياطية بشكل دوري لحماية بياناتك.
     </section>
 
+    <!-- شريط تنبيه وضع تعديل فاتورة قديمة -->
+    <section class="edit-mode-banner" id="editModeBanner" hidden aria-live="polite">
+      <div class="edit-mode-copy">
+        <span class="edit-mode-badge">وضع تعديل فاتورة محفوظة</span>
+        <strong id="editModeTitle">أنت تقوم حاليًا بتعديل فاتورة محفوظة</strong>
+        <p id="editModeMeta">سيتم حفظ التعديلات فوق الفاتورة الأصلية مع الاحتفاظ برقمها وسجل التغييرات.</p>
+      </div>
+      <div class="edit-mode-actions">
+        <button class="btn btn-warning" id="saveEditBannerBtn" type="button">حفظ التعديلات</button>
+        <button class="btn btn-outline" id="cancelEditBannerBtn" type="button">إلغاء التعديل</button>
+      </div>
+    </section>
+
     <!-- لوحة تحكم المخزون -->
     <section class="panel inventory-dashboard">
       <div class="section-heading section-heading-actions">
@@ -101,7 +114,7 @@
         <label class="field">
           <span>الرقم الضريبي <small>(اختياري)</small></span>
           <input id="sellerVatNumber" inputmode="numeric" maxlength="15" autocomplete="off" placeholder="أدخل الرقم الضريبي إن وجد">
-          <small class="hint">يُستخدم في رمز QR وبيانات الفاتورة.</small>
+          <small class="hint">يُعرض في بيانات الفاتورة عند إدخاله ولا يُشترط لإنشاء رمز QR الداخلي.</small>
         </label>
         <label class="field">
           <span>صورة أو شعار المحل <small>(اختياري)</small></span>
@@ -121,7 +134,7 @@
         <span class="step">2</span>
         <div>
           <h2>معلومات الفاتورة</h2>
-          <p>أدخل رقم الفاتورة وتاريخها وإعدادات الضريبة.</p>
+          <p>أدخل رقم الفاتورة وتاريخ البيع الفعلي واسم العميل وإعدادات الضريبة.</p>
         </div>
       </div>
 
@@ -135,13 +148,26 @@
           <input id="invoiceNumber" class="latin-digits" lang="en-US" dir="ltr" maxlength="40">
         </label>
         <label class="field">
-          <span>تاريخ الفاتورة</span>
+          <span>تاريخ البيع</span>
           <input id="invoiceDate" class="latin-digits" lang="en-GB" dir="ltr" type="date">
         </label>
         <label class="field">
-          <span>وقت الفاتورة</span>
+          <span>وقت البيع</span>
           <input id="invoiceTime" class="latin-digits" lang="en-GB" dir="ltr" type="time" step="60">
         </label>
+      </div>
+
+      <div class="form-grid form-grid-2 top-gap">
+        <label class="field">
+          <span>اسم العميل <small>(اختياري)</small></span>
+          <input id="customerName" maxlength="120" autocomplete="off" placeholder="أدخل اسم العميل أو اتركه فارغًا">
+          <small class="hint">يظهر في المعاينة والطباعة وملف PDF عند إدخاله، ولا يُدرج داخل رمز QR.</small>
+        </label>
+        <div class="field">
+          <span>حالة الفاتورة في السجل</span>
+          <div class="invoice-mode-pill" id="invoiceModeStatus">فاتورة جديدة (غير محفوظة في السجل بعد)</div>
+          <small class="hint" id="invoiceTimestampsHint">تاريخ الإنشاء وآخر تعديل يُسجلان تلقائيًا بشكل مستقل عن تاريخ البيع.</small>
+        </div>
       </div>
 
       <div class="tax-row top-gap">
@@ -195,8 +221,8 @@
         </table>
       </div>
 
-      <div class="inventory-commit-note">
-        القطع المرتبطة بالمخزون تُخصم مرة واحدة فقط عند أول حفظ PDF أو مشاركة أو طباعة للفاتورة.
+      <div class="inventory-commit-note" id="inventoryCommitNote">
+        القطع المرتبطة بالمخزون تُخصم مرة واحدة فقط عند اعتماد الفاتورة. وعند تعديل فاتورة معتمدة يُسوّى فرق الكميات فقط.
       </div>
 
       <div class="summary-wrap">
@@ -216,8 +242,9 @@
     <!-- لوحة الإجراءات النهائية -->
     <section class="panel action-panel">
       <div class="qr-preview">
-        <canvas id="qrCanvas" width="160" height="160" aria-label="رمز QR للفاتورة"></canvas>
-        <p id="qrHint">أدخل الرقم الضريبي لإظهار رمز QR.</p>
+        <canvas id="qrCanvas" width="160" height="160" aria-label="رمز QR داخلي لتعريف الفاتورة"></canvas>
+        <p id="qrHint">رمز QR داخلي لتعريف الفاتورة.</p>
+        <small class="qr-disclaimer">رمز QR داخلي لتعريف الفاتورة وقراءة بياناتها (غير ضريبي).</small>
       </div>
       <div class="action-content">
         <label class="field whatsapp-recipient-field">
@@ -225,6 +252,10 @@
           <input id="whatsappNumber" class="latin-digits" lang="en-US" dir="ltr" inputmode="tel" autocomplete="tel" maxlength="18" placeholder="مثال: 9665XXXXXXXX">
           <small class="hint">اتركه فارغًا لاختيار جهة الاتصال من واتساب.</small>
         </label>
+        <div class="action-buttons" id="editActionButtons" hidden>
+          <button class="btn btn-warning" id="saveEditsBtn" type="button">حفظ التعديلات</button>
+          <button class="btn btn-outline" id="cancelEditBtn" type="button">إلغاء التعديل</button>
+        </div>
         <div class="action-buttons">
           <button class="btn btn-primary" id="savePdfBtn" type="button">حفظ PDF واعتماد البيع</button>
           <button class="btn btn-whatsapp" id="sharePdfBtn" type="button">إرسال الفاتورة واتساب واعتماد البيع</button>
@@ -322,7 +353,7 @@
     <div class="modal-backdrop" data-close-movements></div>
     <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="movementsTitle">
       <header class="modal-header">
-        <div><h2 id="movementsTitle">حركات المخزون</h2><p>آخر عمليات الإضافة والتعديل والبيع.</p></div>
+        <div><h2 id="movementsTitle">حركات المخزون</h2><p>آخر عمليات الإضافة والتعديل والبيع والتسوية.</p></div>
         <button class="icon-button" id="closeMovementsBtn" type="button" aria-label="إغلاق">×</button>
       </header>
       <div class="history-list" id="movementsList"></div>
@@ -332,15 +363,36 @@
   <!-- مودال قائمة الفواتير المحفوظة -->
   <div class="modal no-print" id="historyModal" aria-hidden="true">
     <div class="modal-backdrop" data-close-history></div>
-    <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="historyTitle">
+    <section class="modal-card modal-wide" role="dialog" aria-modal="true" aria-labelledby="historyTitle">
       <header class="modal-header">
         <div>
           <h2 id="historyTitle">الفواتير المحفوظة</h2>
-          <p>الفاتورة المعتمدة لا تخصم المخزون مرة ثانية.</p>
+          <p>يمكنك فتح أي فاتورة للتعديل أو الطباعة أو إنشاء PDF مع الحفاظ على رقمها وسجل تعديلاتها.</p>
         </div>
         <button class="icon-button" id="closeHistoryBtn" type="button" aria-label="إغلاق">×</button>
       </header>
-      <div class="history-list" id="historyList"></div>
+      <div class="modal-body">
+        <label class="field history-search-field">
+          <span>بحث في الفواتير المحفوظة</span>
+          <input id="historySearch" placeholder="ابحث برقم الفاتورة أو اسم العميل أو تاريخ البيع">
+        </label>
+        <div class="history-list history-list-inner" id="historyList"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- مودال سجل تعديلات الفاتورة -->
+  <div class="modal no-print" id="revisionsModal" aria-hidden="true">
+    <div class="modal-backdrop" data-close-revisions></div>
+    <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="revisionsTitle">
+      <header class="modal-header">
+        <div>
+          <h2 id="revisionsTitle">سجل تعديلات الفاتورة</h2>
+          <p id="revisionsSubtitle">تفاصيل التغييرات المحفوظة على الفاتورة.</p>
+        </div>
+        <button class="icon-button" id="closeRevisionsBtn" type="button" aria-label="إغلاق">×</button>
+      </header>
+      <div class="history-list" id="revisionsList"></div>
     </section>
   </div>
 
