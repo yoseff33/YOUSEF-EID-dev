@@ -1,17 +1,16 @@
 /**
  * ============================================================
  *  نظام فواتير ومخزون - مؤسسة يوسف عيد المطيري
- *  الإصدار المحسن (V2.1 - دعم تعديل الفواتير القديمة وتسوية المخزون)
  *  يعتمد على التخزين المحلي (LocalStorage) بدون خادم
+ *  QR:
+ *   - يولّد TLV المرحلة الأولى (5 وسوم Base64) عند توفر رقم ضريبي (15 رقمًا) وإجمالي > 0.
+ *   - يدمج بيانات المرحلة الثانية (الوسوم 6-9) فقط إذا وردت من خادم آمن (zatcaPhase2).
+ *   - وإلا يولّد JSON داخلي غير ضريبي لتعريف الفاتورة دون بيانات عميل.
  * ============================================================
  */
 
 (() => {
   'use strict';
-
-  // ============================================================
-  //  الثوابت والبيانات الثابتة
-  // ============================================================
 
   const BUSINESS = Object.freeze({
     name: 'مؤسسة يوسف عيد المطيري لقطع غيار السيارات',
@@ -26,14 +25,18 @@
     movements: 'yousefAutoPartsMovementsV1'
   });
 
+  const LEGACY_STORAGE_KEYS = Object.freeze({
+    settings: 'yousefAutoPartsInvoiceSettingsV1',
+    history: 'yousefAutoPartsInvoiceHistoryV1'
+  });
+
   const MAX_HISTORY = 250;
   const MAX_MOVEMENTS = 1500;
   const MAX_REVISIONS_PER_INVOICE = 20;
 
-  // ============================================================
-  //  وحدة التخزين (Storage)
-  // ============================================================
-
+  /* ==========================================================
+     1. التخزين المحلي والترحيل
+     ========================================================== */
   const Storage = {
     write(key, value) {
       try {
@@ -41,7 +44,10 @@
         return true;
       } catch (error) {
         console.error('تعذر حفظ البيانات محليًا', error);
-        UI.showStatus('مساحة الحفظ في المتصفح ممتلئة. نزّل نسخة احتياطية ثم احذف بعض الفواتير القديمة.', true);
+        UI.showStatus(
+          'مساحة الحفظ في المتصفح ممتلئة. نزّل نسخة احتياطية ثم احذف بعض الفواتير القديمة.',
+          true
+        );
         return false;
       }
     },
@@ -56,10 +62,27 @@
       }
     },
 
+    normalizeZatcaPhase2(raw) {
+      if (!raw || typeof raw !== 'object') return null;
+      const xmlHash = String(raw.xmlHash || '').trim();
+      const signature = String(raw.signature || '').trim();
+      const publicKey = String(raw.publicKey || '').trim();
+      const caSignature = String(raw.caSignature || '').trim();
+      const clearanceStatus = String(raw.clearanceStatus || 'not_integrated').trim();
+      if (!xmlHash && !signature && !publicKey && !caSignature) return null;
+      return {
+        xmlHash,
+        signature,
+        publicKey,
+        caSignature,
+        clearanceStatus
+      };
+    },
+
     normalizeHistoryEntry(raw, fallbackIndex = 0) {
       const entry = raw && typeof raw === 'object' ? raw : {};
       const items = Array.isArray(entry.items)
-        ? entry.items.map(it => ({
+        ? entry.items.map((it) => ({
             productId: String(it?.productId || ''),
             partNumber: String(it?.partNumber || '').trim(),
             description: String(it?.description || '').trim(),
@@ -70,7 +93,8 @@
 
       const createdAt = entry.createdAt || entry.savedAt || new Date().toISOString();
       const updatedAt = entry.updatedAt || entry.savedAt || createdAt;
-      const invoiceId = String(entry.invoiceId || entry.id || '').trim() ||
+      const invoiceId =
+        String(entry.invoiceId || entry.id || '').trim() ||
         `inv-legacy-${String(entry.number || fallbackIndex).replace(/[^a-zA-Z0-9_-]/g, '')}-${createdAt}`;
 
       return {
@@ -101,7 +125,8 @@
         savedAt: entry.savedAt || updatedAt,
         revisionHistory: Array.isArray(entry.revisionHistory)
           ? entry.revisionHistory.slice(0, MAX_REVISIONS_PER_INVOICE)
-          : []
+          : [],
+        zatcaPhase2: this.normalizeZatcaPhase2(entry.zatcaPhase2)
       };
     },
 
@@ -111,7 +136,11 @@
         let migrated = false;
         const normalized = current.map((item, idx) => {
           const norm = this.normalizeHistoryEntry(item, idx);
-          if (!item?.invoiceId || !item?.createdAt || !Array.isArray(item?.revisionHistory)) {
+          if (
+            !item?.invoiceId ||
+            !item?.createdAt ||
+            !Array.isArray(item?.revisionHistory)
+          ) {
             migrated = true;
           }
           return norm;
@@ -121,35 +150,41 @@
         }
         return normalized;
       }
-      const old = this.read('yousefAutoPartsInvoiceHistoryV1', []);
-      if (!Array.isArray(old)) return [];
-      return old.map((item, idx) => this.normalizeHistoryEntry(item, idx));
+
+      const old = this.read(LEGACY_STORAGE_KEYS.history, []);
+      return Array.isArray(old)
+        ? old.map((item, idx) => this.normalizeHistoryEntry(item, idx))
+        : [];
     }
   };
 
-  // ============================================================
-  //  وحدة الأدوات المساعدة (Utilities)
-  // ============================================================
-
+  /* ==========================================================
+     2. دوال مساعدة
+     ========================================================== */
   const Utils = {
     toLatinDigits(value) {
       const arabic = '٠١٢٣٤٥٦٧٨٩';
       const persian = '۰۱۲۳۴۵۶۷۸۹';
       return String(value ?? '')
-        .replace(/[٠-٩]/g, d => String(arabic.indexOf(d)))
-        .replace(/[۰-۹]/g, d => String(persian.indexOf(d)));
+        .replace(/[٠-٩]/g, (d) => String(arabic.indexOf(d)))
+        .replace(/[۰-۹]/g, (d) => String(persian.indexOf(d)));
     },
 
     normalizeWhatsapp(value) {
       let digits = this.toLatinDigits(value).replace(/\D/g, '');
       if (digits.startsWith('00')) digits = digits.slice(2);
-      if (digits.startsWith('05') && digits.length === 10) digits = `966${digits.slice(1)}`;
-      else if (digits.startsWith('5') && digits.length === 9) digits = `966${digits}`;
+      if (digits.startsWith('05') && digits.length === 10) {
+        digits = `966${digits.slice(1)}`;
+      } else if (digits.startsWith('5') && digits.length === 9) {
+        digits = `966${digits}`;
+      }
       return digits.slice(0, 15);
     },
 
     makeId(prefix) {
-      if (window.crypto?.randomUUID) return `${prefix}-${window.crypto.randomUUID()}`;
+      if (window.crypto?.randomUUID) {
+        return `${prefix}-${window.crypto.randomUUID()}`;
+      }
       return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     },
 
@@ -158,14 +193,15 @@
       const y = now.getFullYear();
       const m = String(now.getMonth() + 1).padStart(2, '0');
       const d = String(now.getDate()).padStart(2, '0');
-      const rand = String(Math.floor(Math.random() * 10000)).padStart(4, '0');
-      return `INV-${y}${m}${d}-${rand}`;
+      const rnd = String(Math.floor(Math.random() * 10000)).padStart(4, '0');
+      return `INV-${y}${m}${d}-${rnd}`;
     },
 
     todayIso() {
       const now = new Date();
-      const offset = now.getTimezoneOffset();
-      return new Date(now.getTime() - offset * 60000).toISOString().slice(0, 10);
+      return new Date(now.getTime() - now.getTimezoneOffset() * 60000)
+        .toISOString()
+        .slice(0, 10);
     },
 
     currentTimeIso() {
@@ -177,22 +213,29 @@
       if (!value) return '—';
       const date = new Date(`${value}T12:00:00`);
       if (Number.isNaN(date.getTime())) return String(value);
-      return new Intl.DateTimeFormat('en-GB', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
+      return new Intl.DateTimeFormat('en-GB', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).format(date);
     },
 
     formatTime(value) {
       if (!value) return '—';
       const match = String(value).match(/^(\d{1,2}):(\d{2})/);
-      if (!match) return '—';
-      return `${match[1].padStart(2, '0')}:${match[2]}`;
+      return match ? `${match[1].padStart(2, '0')}:${match[2]}` : '—';
     },
 
     formatDateTime(value) {
       const date = new Date(value || Date.now());
       if (Number.isNaN(date.getTime())) return '—';
       return new Intl.DateTimeFormat('en-GB', {
-        year: 'numeric', month: '2-digit', day: '2-digit',
-        hour: '2-digit', minute: '2-digit', hour12: false
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
       }).format(date);
     },
 
@@ -201,13 +244,16 @@
     },
 
     formatNumber(value) {
-      return new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-        .format(Number(value) || 0);
+      return new Intl.NumberFormat('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      }).format(Number(value) || 0);
     },
 
     formatQuantity(value) {
-      return new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 })
-        .format(Number(value) || 0);
+      return new Intl.NumberFormat('en-US', {
+        maximumFractionDigits: 2
+      }).format(Number(value) || 0);
     },
 
     roundQty(value) {
@@ -219,27 +265,31 @@
     },
 
     nonNegative(value, fallback) {
-      const num = Number(value);
-      return Number.isFinite(num) && num >= 0 ? num : fallback;
+      const n = Number(value);
+      return Number.isFinite(n) && n >= 0 ? n : fallback;
     },
 
     positive(value, fallback) {
-      const num = Number(value);
-      return Number.isFinite(num) && num > 0 ? num : fallback;
+      const n = Number(value);
+      return Number.isFinite(n) && n > 0 ? n : fallback;
     },
 
     clamp(value, min, max) {
-      const num = Number(value);
-      if (!Number.isFinite(num)) return min;
-      return Math.min(max, Math.max(min, num));
+      const n = Number(value);
+      return !Number.isFinite(n) ? min : Math.min(max, Math.max(min, n));
     },
 
     normalizeSearch(value) {
-      return String(value || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      return String(value || '')
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, ' ');
     },
 
     safeFileName(value) {
-      return String(value || 'invoice').replace(/[\\/:*?"<>|]+/g, '-').trim() || 'invoice';
+      return String(value || 'invoice')
+        .replace(/[\\/:*?"<>|]+/g, '-')
+        .trim() || 'invoice';
     },
 
     escapeHtml(value) {
@@ -264,7 +314,7 @@
 
     aggregateLinkedItems(items) {
       const map = new Map();
-      (Array.isArray(items) ? items : []).forEach(item => {
+      (Array.isArray(items) ? items : []).forEach((item) => {
         if (!item?.productId) return;
         const qty = this.roundQty(this.positive(item.quantity, 1));
         map.set(item.productId, this.roundQty((map.get(item.productId) || 0) + qty));
@@ -273,121 +323,46 @@
     }
   };
 
-  // ============================================================
-  //  وحدة الواجهة (UI) - إدارة DOM والتفاعل
-  // ============================================================
-
+  /* ==========================================================
+     3. مراجع واجهة المستخدم
+     ========================================================== */
   const UI = {
     els: {},
 
     init() {
-      this.els = {
-        sellerVatNumber: document.getElementById('sellerVatNumber'),
-        logoUpload: document.getElementById('logoUpload'),
-        logoStatus: document.getElementById('logoStatus'),
-        logoPreviewWrap: document.getElementById('logoPreviewWrap'),
-        logoPreview: document.getElementById('logoPreview'),
-        removeLogoBtn: document.getElementById('removeLogoBtn'),
-
-        editModeBanner: document.getElementById('editModeBanner'),
-        editModeTitle: document.getElementById('editModeTitle'),
-        editModeMeta: document.getElementById('editModeMeta'),
-        saveEditBannerBtn: document.getElementById('saveEditBannerBtn'),
-        cancelEditBannerBtn: document.getElementById('cancelEditBannerBtn'),
-
-        invoiceTitle: document.getElementById('invoiceTitle'),
-        invoiceNumber: document.getElementById('invoiceNumber'),
-        invoiceDate: document.getElementById('invoiceDate'),
-        invoiceTime: document.getElementById('invoiceTime'),
-        customerName: document.getElementById('customerName'),
-        invoiceModeStatus: document.getElementById('invoiceModeStatus'),
-        invoiceTimestampsHint: document.getElementById('invoiceTimestampsHint'),
-        whatsappNumber: document.getElementById('whatsappNumber'),
-        taxIncluded: document.getElementById('taxIncluded'),
-        taxRate: document.getElementById('taxRate'),
-        itemsBody: document.getElementById('itemsBody'),
-        addItemBtn: document.getElementById('addItemBtn'),
-        addFromInventoryBtn: document.getElementById('addFromInventoryBtn'),
-        inventoryCommitNote: document.getElementById('inventoryCommitNote'),
-        subtotalAmount: document.getElementById('subtotalAmount'),
-        taxAmount: document.getElementById('taxAmount'),
-        totalAmount: document.getElementById('totalAmount'),
-        invoiceTerms: document.getElementById('invoiceTerms'),
-        qrCanvas: document.getElementById('qrCanvas'),
-        qrHint: document.getElementById('qrHint'),
-
-        editActionButtons: document.getElementById('editActionButtons'),
-        saveEditsBtn: document.getElementById('saveEditsBtn'),
-        cancelEditBtn: document.getElementById('cancelEditBtn'),
-
-        savePdfBtn: document.getElementById('savePdfBtn'),
-        sharePdfBtn: document.getElementById('sharePdfBtn'),
-        printBtn: document.getElementById('printBtn'),
-        newInvoiceBtn: document.getElementById('newInvoiceBtn'),
-        actionStatus: document.getElementById('actionStatus'),
-
-        productsBtn: document.getElementById('productsBtn'),
-        openProductsBtn: document.getElementById('openProductsBtn'),
-        openMovementsBtn: document.getElementById('openMovementsBtn'),
-        exportBackupBtn: document.getElementById('exportBackupBtn'),
-        importBackupInput: document.getElementById('importBackupInput'),
-        statProducts: document.getElementById('statProducts'),
-        statUnits: document.getElementById('statUnits'),
-        statLowStock: document.getElementById('statLowStock'),
-        statCostValue: document.getElementById('statCostValue'),
-        statSaleValue: document.getElementById('statSaleValue'),
-        lowStockPreview: document.getElementById('lowStockPreview'),
-
-        productsModal: document.getElementById('productsModal'),
-        closeProductsBtn: document.getElementById('closeProductsBtn'),
-        productForm: document.getElementById('productForm'),
-        productId: document.getElementById('productId'),
-        productName: document.getElementById('productName'),
-        productPartNumber: document.getElementById('productPartNumber'),
-        productBarcode: document.getElementById('productBarcode'),
-        productBrand: document.getElementById('productBrand'),
-        productCostPrice: document.getElementById('productCostPrice'),
-        productSalePrice: document.getElementById('productSalePrice'),
-        productStock: document.getElementById('productStock'),
-        productMinStock: document.getElementById('productMinStock'),
-        productVehicles: document.getElementById('productVehicles'),
-        productShelf: document.getElementById('productShelf'),
-        productNotes: document.getElementById('productNotes'),
-        resetProductBtn: document.getElementById('resetProductBtn'),
-        productSearch: document.getElementById('productSearch'),
-        exportProductsCsvBtn: document.getElementById('exportProductsCsvBtn'),
-        productsBody: document.getElementById('productsBody'),
-        productsEmpty: document.getElementById('productsEmpty'),
-
-        productPickerModal: document.getElementById('productPickerModal'),
-        closePickerBtn: document.getElementById('closePickerBtn'),
-        pickerSearch: document.getElementById('pickerSearch'),
-        pickerList: document.getElementById('pickerList'),
-
-        movementsModal: document.getElementById('movementsModal'),
-        closeMovementsBtn: document.getElementById('closeMovementsBtn'),
-        movementsList: document.getElementById('movementsList'),
-
-        historyBtn: document.getElementById('historyBtn'),
-        historyModal: document.getElementById('historyModal'),
-        closeHistoryBtn: document.getElementById('closeHistoryBtn'),
-        historySearch: document.getElementById('historySearch'),
-        historyList: document.getElementById('historyList'),
-
-        revisionsModal: document.getElementById('revisionsModal'),
-        closeRevisionsBtn: document.getElementById('closeRevisionsBtn'),
-        revisionsSubtitle: document.getElementById('revisionsSubtitle'),
-        revisionsList: document.getElementById('revisionsList'),
-
-        invoicePrintContainer: document.getElementById('invoicePrintContainer')
-      };
+      const ids = [
+        'sellerVatNumber', 'logoUpload', 'logoStatus', 'logoPreviewWrap', 'logoPreview',
+        'removeLogoBtn', 'editModeBanner', 'editModeTitle', 'editModeMeta',
+        'saveEditBannerBtn', 'cancelEditBannerBtn', 'invoiceTitle', 'invoiceNumber',
+        'invoiceDate', 'invoiceTime', 'customerName', 'invoiceModeStatus',
+        'invoiceTimestampsHint', 'whatsappNumber', 'taxIncluded', 'taxRate',
+        'itemsBody', 'addItemBtn', 'addFromInventoryBtn', 'inventoryCommitNote',
+        'subtotalAmount', 'taxAmount', 'totalAmount', 'invoiceTerms', 'qrCanvas',
+        'qrHint', 'qrDisclaimer', 'editActionButtons', 'saveEditsBtn', 'cancelEditBtn',
+        'savePdfBtn', 'sharePdfBtn', 'printBtn', 'newInvoiceBtn', 'actionStatus',
+        'productsBtn', 'openProductsBtn', 'openMovementsBtn', 'exportBackupBtn',
+        'importBackupInput', 'statProducts', 'statUnits', 'statLowStock',
+        'statCostValue', 'statSaleValue', 'lowStockPreview', 'productsModal',
+        'closeProductsBtn', 'productForm', 'productId', 'productName',
+        'productPartNumber', 'productBarcode', 'productBrand', 'productCostPrice',
+        'productSalePrice', 'productStock', 'productMinStock', 'productVehicles',
+        'productShelf', 'productNotes', 'resetProductBtn', 'productSearch',
+        'exportProductsCsvBtn', 'productsBody', 'productsEmpty', 'productPickerModal',
+        'closePickerBtn', 'pickerSearch', 'pickerList', 'movementsModal',
+        'closeMovementsBtn', 'movementsList', 'historyBtn', 'historyModal',
+        'closeHistoryBtn', 'historySearch', 'historyList', 'revisionsModal',
+        'closeRevisionsBtn', 'revisionsSubtitle', 'revisionsList',
+        'invoicePrintContainer'
+      ];
+      ids.forEach((id) => {
+        this.els[id] = document.getElementById(id);
+      });
     },
 
     showStatus(message, isError = false) {
-      const el = this.els.actionStatus;
-      if (!el) return;
-      el.textContent = message;
-      el.style.color = isError ? '#b42318' : '#174f86';
+      if (!this.els.actionStatus) return;
+      this.els.actionStatus.textContent = message;
+      this.els.actionStatus.style.color = isError ? '#b42318' : '#174f86';
     },
 
     openModal(modal) {
@@ -418,10 +393,9 @@
     }
   };
 
-  // ============================================================
-  //  وحدة المخزون (Inventory)
-  // ============================================================
-
+  /* ==========================================================
+     4. إدارة المخزون وحركاته
+     ========================================================== */
   const Inventory = {
     products: [],
     movements: [],
@@ -429,9 +403,8 @@
     load() {
       this.products = Storage.read(STORAGE_KEYS.products, [])
         .map(this.normalizeProduct)
-        .filter(p => p.id && p.name);
-      this.movements = Storage.read(STORAGE_KEYS.movements, [])
-        .slice(0, MAX_MOVEMENTS);
+        .filter((p) => p.id && p.name);
+      this.movements = Storage.read(STORAGE_KEYS.movements, []).slice(0, MAX_MOVEMENTS);
     },
 
     save() {
@@ -461,10 +434,13 @@
     },
 
     find(id) {
-      return this.products.find(p => p.id === id) || null;
+      return this.products.find((p) => p.id === id) || null;
     },
 
-    recordMovement({ product, type, quantity, beforeStock, afterStock, invoiceNumber = '', note = '' }, persist = true) {
+    recordMovement(
+      { product, type, quantity, beforeStock, afterStock, invoiceNumber = '', note = '' },
+      persist = true
+    ) {
       this.movements.unshift({
         id: Utils.makeId('mov'),
         productId: product.id,
@@ -482,57 +458,60 @@
     },
 
     getStats() {
-      return this.products.reduce((acc, p) => {
-        acc.units += p.stock;
-        acc.cost += p.stock * p.costPrice;
-        acc.sale += p.stock * p.salePrice;
-        if (p.stock <= p.minStock) acc.low += 1;
-        return acc;
-      }, { units: 0, cost: 0, sale: 0, low: 0 });
+      return this.products.reduce(
+        (acc, p) => {
+          acc.units += p.stock;
+          acc.cost += p.stock * p.costPrice;
+          acc.sale += p.stock * p.salePrice;
+          if (p.stock <= p.minStock) acc.low += 1;
+          return acc;
+        },
+        { units: 0, cost: 0, sale: 0, low: 0 }
+      );
     },
 
     getLowProducts() {
       return this.products
-        .filter(p => p.stock <= p.minStock)
+        .filter((p) => p.stock <= p.minStock)
         .sort((a, b) => a.stock - b.stock)
         .slice(0, 6);
     },
 
-    stockStatus(product) {
-      if (product.stock <= 0) return { label: 'منتهي', className: 'out' };
-      if (product.stock <= product.minStock) return { label: 'منخفض', className: 'low' };
+    stockStatus(p) {
+      if (p.stock <= 0) return { label: 'منتهي', className: 'out' };
+      if (p.stock <= p.minStock) return { label: 'منخفض', className: 'low' };
       return { label: 'متوفر', className: 'available' };
     },
 
     search(query) {
       const q = Utils.normalizeSearch(query);
       if (!q) return this.products;
-      return this.products.filter(p =>
-        Utils.normalizeSearch([
-          p.name, p.partNumber, p.barcode, p.brand,
-          p.vehicles, p.shelf, p.notes
-        ].join(' ')).includes(q)
+      return this.products.filter((p) =>
+        Utils.normalizeSearch(
+          [p.name, p.partNumber, p.barcode, p.brand, p.vehicles, p.shelf, p.notes].join(' ')
+        ).includes(q)
       );
     }
   };
 
-  // ============================================================
-  //  وحدة الفاتورة (Invoice)
-  // ============================================================
-
+  /* ==========================================================
+     5. إدارة الفواتير والتعديلات
+     ========================================================== */
   const Invoice = {
     state: {
       items: [],
       nextItemId: 1,
       logoDataUrl: '',
       qrText: '',
+      qrMode: 'internal',
       activeInvoiceId: null,
       editingInvoiceId: null,
       invoiceCommitted: false,
       inventoryCommittedAt: '',
       createdAt: '',
       updatedAt: '',
-      revisionHistory: []
+      revisionHistory: [],
+      zatcaPhase2: null
     },
 
     isEditing() {
@@ -543,7 +522,6 @@
       const f = UI.els;
       const editing = this.isEditing();
       const committed = this.state.invoiceCommitted;
-
       f.editModeBanner.hidden = !editing;
       f.editActionButtons.hidden = !editing;
 
@@ -551,95 +529,92 @@
         const num = f.invoiceNumber.value.trim() || '—';
         f.editModeTitle.textContent = `أنت تقوم حاليًا بتعديل الفاتورة المحفوظة: ${num}`;
         f.editModeMeta.textContent = committed
-          ? 'هذه الفاتورة معتمدة مخزنيًا؛ عند حفظ التعديلات سيتم احتساب وتسوية فرق الكميات في المخزون فقط دون تكرار الفاتورة.'
-          : 'هذه الفاتورة محفوظة كمسودة غير معتمدة مخزنيًا؛ حفظ التعديلات يحدث بياناتها دون خصم المخزون حتى يتم اعتمادها.';
-
+          ? 'معتمدة مخزنيًا: عند الحفظ يُسوّى فرق الكميات فقط دون تكرار الفاتورة.'
+          : 'غير معتمدة مخزنيًا: حفظ التعديلات يحدث بياناتها دون خصم المخزون حتى اعتمادها.';
         f.invoiceModeStatus.textContent = committed
           ? 'وضع تعديل فاتورة محفوظة (معتمدة مخزنيًا)'
           : 'وضع تعديل فاتورة محفوظة (غير معتمدة مخزنيًا)';
         f.invoiceModeStatus.className = 'invoice-mode-pill editing';
-
         f.savePdfBtn.textContent = committed ? 'حفظ التعديلات وتنزيل PDF' : 'اعتماد البيع وحفظ PDF';
         f.sharePdfBtn.textContent = committed ? 'حفظ التعديلات وإرسال واتساب' : 'اعتماد البيع وإرسال واتساب';
         f.printBtn.textContent = committed ? 'حفظ التعديلات والطباعة' : 'اعتماد البيع والطباعة';
       } else {
-        if (committed) {
-          f.invoiceModeStatus.textContent = 'فاتورة محفوظة ومعتمدة مخزنيًا';
-          f.invoiceModeStatus.className = 'invoice-mode-pill committed';
-        } else {
-          f.invoiceModeStatus.textContent = 'فاتورة جديدة (غير محفوظة في السجل بعد)';
-          f.invoiceModeStatus.className = 'invoice-mode-pill';
-        }
+        f.invoiceModeStatus.textContent = committed
+          ? 'فاتورة محفوظة ومعتمدة مخزنيًا'
+          : 'فاتورة جديدة (غير محفوظة في السجل بعد)';
+        f.invoiceModeStatus.className = committed
+          ? 'invoice-mode-pill committed'
+          : 'invoice-mode-pill';
         f.savePdfBtn.textContent = 'حفظ PDF واعتماد البيع';
         f.sharePdfBtn.textContent = 'إرسال الفاتورة واتساب واعتماد البيع';
         f.printBtn.textContent = 'طباعة واعتماد البيع';
       }
 
       if (this.state.createdAt) {
-        const updatedPart = this.state.updatedAt && this.state.updatedAt !== this.state.createdAt
-          ? ` — آخر تعديل: ${Utils.formatDateTime(this.state.updatedAt)}`
-          : '';
+        const updatedPart =
+          this.state.updatedAt && this.state.updatedAt !== this.state.createdAt
+            ? ` — آخر تعديل: ${Utils.formatDateTime(this.state.updatedAt)}`
+            : '';
         f.invoiceTimestampsHint.textContent = `تاريخ الإنشاء: ${Utils.formatDateTime(this.state.createdAt)}${updatedPart}`;
       } else {
-        f.invoiceTimestampsHint.textContent = 'تاريخ الإنشاء وآخر تعديل يُسجلان تلقائيًا بشكل مستقل عن تاريخ البيع.';
+        f.invoiceTimestampsHint.textContent =
+          'تاريخ الإنشاء وآخر تعديل يُسجلان تلقائيًا بشكل مستقل عن تاريخ البيع.';
       }
     },
 
     addItem(item = {}) {
-      const model = {
+      this.state.items.push({
         id: this.state.nextItemId++,
         productId: String(item.productId || ''),
         partNumber: String(item.partNumber || ''),
         description: String(item.description || ''),
         quantity: Utils.positive(item.quantity, 1),
         unitPrice: Utils.nonNegative(item.unitPrice, 0)
-      };
-      this.state.items.push(model);
+      });
       this.renderItems();
       this.recalculate();
     },
 
     calculateItem(item, customTaxRate = null, customTaxIncluded = null) {
-      const rateVal = customTaxRate !== null ? customTaxRate : UI.els.taxRate.value;
-      const includedVal = customTaxIncluded !== null ? customTaxIncluded : UI.els.taxIncluded.checked;
-      const rate = Utils.clamp(rateVal, 0, 100) / 100;
-      const gross = Utils.nonNegative(item.unitPrice, 0) * Utils.positive(item.quantity, 1);
-      let subtotal, tax, total;
-      if (includedVal && rate > 0) {
-        total = gross;
-        subtotal = total / (1 + rate);
-        tax = total - subtotal;
-      } else {
-        subtotal = gross;
-        tax = subtotal * rate;
-        total = subtotal + tax;
+      const rate =
+        Utils.clamp(customTaxRate !== null ? customTaxRate : UI.els.taxRate.value, 0, 100) / 100;
+      const included =
+        customTaxIncluded !== null ? customTaxIncluded : UI.els.taxIncluded.checked;
+      const gross =
+        Utils.nonNegative(item.unitPrice, 0) * Utils.positive(item.quantity, 1);
+
+      if (included && rate > 0) {
+        const subtotal = gross / (1 + rate);
+        return { subtotal, tax: gross - subtotal, total: gross };
       }
-      return { subtotal, tax, total };
+      const tax = gross * rate;
+      return { subtotal: gross, tax, total: gross + tax };
     },
 
     getTotals(items = this.state.items, customTaxRate = null, customTaxIncluded = null) {
-      return items.reduce((acc, item) => {
-        const v = this.calculateItem(item, customTaxRate, customTaxIncluded);
-        acc.subtotal += v.subtotal;
-        acc.tax += v.tax;
-        acc.total += v.total;
-        return acc;
-      }, { subtotal: 0, tax: 0, total: 0 });
+      return items.reduce(
+        (acc, item) => {
+          const v = this.calculateItem(item, customTaxRate, customTaxIncluded);
+          acc.subtotal += v.subtotal;
+          acc.tax += v.tax;
+          acc.total += v.total;
+          return acc;
+        },
+        { subtotal: 0, tax: 0, total: 0 }
+      );
     },
 
     recalculate() {
       this.updateRowAmounts();
-      const totals = this.getTotals();
-      UI.els.subtotalAmount.textContent = Utils.formatMoney(totals.subtotal);
-      UI.els.taxAmount.textContent = Utils.formatMoney(totals.tax);
-      UI.els.totalAmount.textContent = Utils.formatMoney(totals.total);
+      const t = this.getTotals();
+      UI.els.subtotalAmount.textContent = Utils.formatMoney(t.subtotal);
+      UI.els.taxAmount.textContent = Utils.formatMoney(t.tax);
+      UI.els.totalAmount.textContent = Utils.formatMoney(t.total);
     },
 
     updateRowAmounts() {
-      const rows = UI.els.itemsBody.querySelectorAll('tr[data-id]');
-      rows.forEach(row => {
-        const id = Number(row.dataset.id);
-        const item = this.state.items.find(it => it.id === id);
+      UI.els.itemsBody.querySelectorAll('tr[data-id]').forEach((row) => {
+        const item = this.state.items.find((it) => it.id === Number(row.dataset.id));
         if (!item) return;
         const v = this.calculateItem(item);
         row.querySelector('[data-value="subtotal"]').textContent = Utils.formatNumber(v.subtotal);
@@ -649,31 +624,23 @@
     },
 
     renderItems() {
-      const tbody = UI.els.itemsBody;
       const fragment = document.createDocumentFragment();
       this.state.items.forEach((item, index) => {
         const product = item.productId ? Inventory.find(item.productId) : null;
         const linked = Boolean(product);
         const missingLinked = Boolean(item.productId && !product);
-
-        let stockText = `<small class="manual-item-label">بند يدوي</small>`;
-        if (linked) {
-          stockText = `<small class="linked-stock ${product.stock <= product.minStock ? 'low' : ''}">من المخزون — المتوفر ${Utils.formatQuantity(product.stock)}</small>`;
-        } else if (missingLinked) {
-          stockText = `<small class="linked-stock low">تنبيه: هذا المنتج حُذف من المخزون</small>`;
-        }
+        const stockText = linked
+          ? `<small class="linked-stock ${product.stock <= product.minStock ? 'low' : ''}">من المخزون — المتوفر ${Utils.formatQuantity(product.stock)}</small>`
+          : missingLinked
+            ? '<small class="linked-stock low">تنبيه: هذا المنتج حُذف من المخزون</small>'
+            : '<small class="manual-item-label">بند يدوي</small>';
 
         const tr = document.createElement('tr');
         tr.dataset.id = item.id;
         tr.innerHTML = `
           <td>${index + 1}</td>
-          <td>
-            <input class="part-number-input" data-field="partNumber" value="${Utils.escapeHtml(item.partNumber)}" maxlength="60" placeholder="اختياري" ${linked ? 'readonly' : ''}>
-          </td>
-          <td>
-            <input class="description-input" data-field="description" value="${Utils.escapeHtml(item.description)}" maxlength="160" placeholder="اسم القطعة أو وصفها" ${linked ? 'readonly' : ''}>
-            ${stockText}
-          </td>
+          <td><input class="part-number-input" data-field="partNumber" value="${Utils.escapeHtml(item.partNumber)}" maxlength="60" placeholder="اختياري" ${linked ? 'readonly' : ''}></td>
+          <td><input class="description-input" data-field="description" value="${Utils.escapeHtml(item.description)}" maxlength="160" placeholder="اسم القطعة أو وصفها" ${linked ? 'readonly' : ''}>${stockText}</td>
           <td><input class="latin-digits" lang="en-US" dir="ltr" data-field="quantity" type="number" min="0.01" step="0.01" value="${item.quantity}"></td>
           <td><input class="latin-digits" lang="en-US" dir="ltr" data-field="unitPrice" type="number" min="0" step="0.01" value="${item.unitPrice}"></td>
           <td class="amount-cell" data-value="subtotal">0.00</td>
@@ -683,16 +650,15 @@
         `;
         fragment.appendChild(tr);
       });
-      tbody.innerHTML = '';
-      tbody.appendChild(fragment);
+      UI.els.itemsBody.innerHTML = '';
+      UI.els.itemsBody.appendChild(fragment);
       this.updateRowAmounts();
     },
 
     getInvoiceData() {
-      const totals = this.getTotals();
       const nowIso = new Date().toISOString();
-      const invoiceId = this.state.editingInvoiceId || this.state.activeInvoiceId || Utils.makeId('inv');
-      const createdAt = this.state.createdAt || nowIso;
+      const invoiceId =
+        this.state.editingInvoiceId || this.state.activeInvoiceId || Utils.makeId('inv');
 
       return {
         version: 2,
@@ -711,18 +677,21 @@
         logoDataUrl: this.state.logoDataUrl,
         inventoryCommitted: Boolean(this.state.invoiceCommitted),
         inventoryCommittedAt: this.state.inventoryCommittedAt || '',
-        items: this.state.items.map(item => ({
+        items: this.state.items.map((item) => ({
           productId: String(item.productId || ''),
           partNumber: String(item.partNumber || '').trim(),
           description: String(item.description || '').trim(),
           quantity: Utils.positive(item.quantity, 1),
           unitPrice: Utils.nonNegative(item.unitPrice, 0)
         })),
-        totals,
-        createdAt,
+        totals: this.getTotals(),
+        createdAt: this.state.createdAt || nowIso,
         updatedAt: nowIso,
         savedAt: nowIso,
-        revisionHistory: Array.isArray(this.state.revisionHistory) ? [...this.state.revisionHistory] : []
+        revisionHistory: Array.isArray(this.state.revisionHistory)
+          ? [...this.state.revisionHistory]
+          : [],
+        zatcaPhase2: Storage.normalizeZatcaPhase2(this.state.zatcaPhase2)
       };
     },
 
@@ -733,14 +702,17 @@
         f.invoiceNumber.focus();
         return false;
       }
-      const hasValidItem = this.state.items.some(item =>
-        (item.description.trim() || item.partNumber.trim()) &&
-        Utils.nonNegative(item.unitPrice, 0) > 0
+
+      const hasValidItem = this.state.items.some(
+        (item) =>
+          (item.description.trim() || item.partNumber.trim()) &&
+          Utils.nonNegative(item.unitPrice, 0) > 0
       );
       if (!hasValidItem) {
         UI.showStatus('أضف بندًا واحدًا على الأقل مع رقم قطعة أو وصف وسعر.', true);
         return false;
       }
+
       const vat = f.sellerVatNumber.value.trim();
       if (vat && vat.length !== 15) {
         UI.showStatus('الرقم الضريبي يجب أن يتكون من 15 رقمًا.', true);
@@ -748,14 +720,16 @@
         return false;
       }
 
-      const isAlreadyCommitted = Boolean(existingEntry?.inventoryCommitted || this.state.invoiceCommitted);
-      const oldMap = isAlreadyCommitted && existingEntry
-        ? Utils.aggregateLinkedItems(existingEntry.items)
-        : new Map();
+      const isAlreadyCommitted = Boolean(
+        existingEntry?.inventoryCommitted || this.state.invoiceCommitted
+      );
+      const oldMap =
+        isAlreadyCommitted && existingEntry
+          ? Utils.aggregateLinkedItems(existingEntry.items)
+          : new Map();
       const newMap = Utils.aggregateLinkedItems(this.state.items);
 
-      const allProductIds = new Set([...oldMap.keys(), ...newMap.keys()]);
-      for (const productId of allProductIds) {
+      for (const productId of new Set([...oldMap.keys(), ...newMap.keys()])) {
         const oldQty = oldMap.get(productId) || 0;
         const newQty = newMap.get(productId) || 0;
         const diff = Utils.roundQty(newQty - oldQty);
@@ -763,27 +737,31 @@
 
         if (!product) {
           if (newQty > 0 && diff !== 0) {
-            UI.showStatus('أحد المنتجات المرتبطة بالمخزون محذوف ولا يمكن تعديل كميته أو اعتماده. احذف السطر أو أعد ربطه بمنتج موجود.', true);
+            UI.showStatus('أحد المنتجات المرتبطة بالمخزون محذوف ولا يمكن تعديل كميته.', true);
             return false;
           }
           if (oldQty > 0 && newQty === 0) {
-            UI.showStatus('أحد المنتجات المحذوفة من الفاتورة لم يعد موجودًا في المخزون لإعادة كميته. لا يمكن إتمام التسوية تلقائيًا.', true);
+            UI.showStatus('أحد المنتجات المحذوفة من الفاتورة غير موجود في المخزون لإعادة كميته.', true);
             return false;
           }
           continue;
         }
 
         if (!isAlreadyCommitted && newQty > product.stock) {
-          UI.showStatus(`الكمية المطلوبة من "${product.name}" هي ${Utils.formatQuantity(newQty)} والمتوفر ${Utils.formatQuantity(product.stock)} فقط.`, true);
+          UI.showStatus(
+            `الكمية المطلوبة من "${product.name}" أكبر من المتوفر (${Utils.formatQuantity(product.stock)}).`,
+            true
+          );
           return false;
         }
-
         if (isAlreadyCommitted && diff > 0 && diff > product.stock) {
-          UI.showStatus(`الزيادة المطلوبة من "${product.name}" هي ${Utils.formatQuantity(diff)} والمتوفر في المخزون ${Utils.formatQuantity(product.stock)} فقط.`, true);
+          UI.showStatus(
+            `الزيادة المطلوبة من "${product.name}" (${Utils.formatQuantity(diff)}) أكبر من المتوفر (${Utils.formatQuantity(product.stock)}).`,
+            true
+          );
           return false;
         }
       }
-
       return true;
     },
 
@@ -792,32 +770,42 @@
       if ((beforeEntry.number || '') !== (afterData.number || '')) {
         changes.push(`تغيير رقم الفاتورة من ${beforeEntry.number} إلى ${afterData.number}`);
       }
-      if ((beforeEntry.date || '') !== (afterData.date || '') || (beforeEntry.time || '') !== (afterData.time || '')) {
-        changes.push(`تغيير تاريخ/وقت البيع من ${beforeEntry.date} ${beforeEntry.time} إلى ${afterData.date} ${afterData.time}`);
+      if (
+        (beforeEntry.date || '') !== (afterData.date || '') ||
+        (beforeEntry.time || '') !== (afterData.time || '')
+      ) {
+        changes.push(
+          `تغيير تاريخ/وقت البيع من ${beforeEntry.date} ${beforeEntry.time} إلى ${afterData.date} ${afterData.time}`
+        );
       }
       if ((beforeEntry.customerName || '') !== (afterData.customerName || '')) {
-        changes.push(`تغيير اسم العميل من "${beforeEntry.customerName || 'فارغ'}" إلى "${afterData.customerName || 'فارغ'}"`);
+        changes.push(
+          `تغيير اسم العميل من "${beforeEntry.customerName || 'فارغ'}" إلى "${afterData.customerName || 'فارغ'}"`
+        );
       }
-      if (Utils.roundMoney(beforeEntry.totals?.total) !== Utils.roundMoney(afterData.totals?.total)) {
-        changes.push(`تغيير الإجمالي من ${Utils.formatMoney(beforeEntry.totals?.total || 0)} إلى ${Utils.formatMoney(afterData.totals?.total || 0)}`);
+      if (
+        Utils.roundMoney(beforeEntry.totals?.total) !==
+        Utils.roundMoney(afterData.totals?.total)
+      ) {
+        changes.push(
+          `تغيير الإجمالي من ${Utils.formatMoney(beforeEntry.totals?.total || 0)} إلى ${Utils.formatMoney(afterData.totals?.total || 0)}`
+        );
       }
 
-      const describeItem = (it) => {
-        const label = it.description || it.partNumber || 'بند';
-        return `${label} (الكمية: ${Utils.formatQuantity(it.quantity)} × السعر: ${Utils.formatNumber(it.unitPrice)})`;
-      };
-
-      const oldItems = Array.isArray(beforeEntry.items) ? beforeEntry.items : [];
-      const newItems = Array.isArray(afterData.items) ? afterData.items : [];
+      const oldItems = beforeEntry.items || [];
+      const newItems = afterData.items || [];
       const maxLen = Math.max(oldItems.length, newItems.length);
-
       for (let i = 0; i < maxLen; i++) {
         const o = oldItems[i];
         const n = newItems[i];
         if (!o && n) {
-          changes.push(`إضافة بند: ${describeItem(n)}`);
+          changes.push(
+            `إضافة بند: ${n.description || n.partNumber || 'بند'} (${n.quantity} × ${n.unitPrice})`
+          );
         } else if (o && !n) {
-          changes.push(`حذف بند: ${describeItem(o)}`);
+          changes.push(
+            `حذف بند: ${o.description || o.partNumber || 'بند'} (${o.quantity} × ${o.unitPrice})`
+          );
         } else if (
           o.productId !== n.productId ||
           o.partNumber !== n.partNumber ||
@@ -825,14 +813,14 @@
           Utils.roundQty(o.quantity) !== Utils.roundQty(n.quantity) ||
           Utils.roundMoney(o.unitPrice) !== Utils.roundMoney(n.unitPrice)
         ) {
-          changes.push(`تعديل البند #${i + 1}: من [${describeItem(o)}] إلى [${describeItem(n)}]`);
+          changes.push(
+            `تعديل البند #${i + 1}: من [${o.description || o.partNumber || 'بند'} ${o.quantity}×${o.unitPrice}] إلى [${n.description || n.partNumber || 'بند'} ${n.quantity}×${n.unitPrice}]`
+          );
         }
       }
-
-      if (!changes.length) {
-        changes.push('تحديث بيانات الفاتورة دون تغيير في البنود أو الإجمالي');
-      }
-      return changes;
+      return changes.length
+        ? changes
+        : ['تحديث بيانات الفاتورة دون تغيير في البنود أو الإجمالي'];
     },
 
     createSnapshot(entry) {
@@ -847,88 +835,71 @@
         taxIncluded: entry.taxIncluded,
         terms: entry.terms || '',
         inventoryCommitted: Boolean(entry.inventoryCommitted),
-        items: (Array.isArray(entry.items) ? entry.items : []).map(it => ({ ...it })),
+        items: (entry.items || []).map((it) => ({ ...it })),
         totals: { ...(entry.totals || { subtotal: 0, tax: 0, total: 0 }) }
       };
     },
 
-    /**
-     * حفظ الفاتورة وتسوية المخزون كعملية متماسكة قابلة للتراجع عند أي فشل
-     */
     persistInvoice(data, { commitIfDraft = false } = {}) {
       const history = Storage.readHistory();
-      const targetId = this.state.editingInvoiceId || this.state.activeInvoiceId || data.invoiceId;
-      const existingIndex = history.findIndex(e => e.invoiceId === targetId);
+      const targetId =
+        this.state.editingInvoiceId || this.state.activeInvoiceId || data.invoiceId;
+      const existingIndex = history.findIndex((e) => e.invoiceId === targetId);
       const existingEntry = existingIndex >= 0 ? history[existingIndex] : null;
-
-      if (!this.validate(existingEntry)) {
-        return { ok: false, reason: 'validation' };
-      }
+      if (!this.validate(existingEntry)) return { ok: false, reason: 'validation' };
 
       const productsBackup = JSON.parse(JSON.stringify(Inventory.products));
       const movementsBackup = JSON.parse(JSON.stringify(Inventory.movements));
       const historyBackup = JSON.parse(JSON.stringify(history));
 
       try {
-        const wasCommitted = Boolean(existingEntry?.inventoryCommitted || this.state.invoiceCommitted);
+        const wasCommitted = Boolean(
+          existingEntry?.inventoryCommitted || this.state.invoiceCommitted
+        );
         const shouldCommitNow = wasCommitted || commitIfDraft;
-        const oldMap = wasCommitted && existingEntry
-          ? Utils.aggregateLinkedItems(existingEntry.items)
-          : new Map();
+        const oldMap =
+          wasCommitted && existingEntry
+            ? Utils.aggregateLinkedItems(existingEntry.items)
+            : new Map();
         const newMap = shouldCommitNow
           ? Utils.aggregateLinkedItems(data.items)
           : new Map();
-
         let movementsApplied = 0;
 
         if (shouldCommitNow) {
-          const allProductIds = new Set([...oldMap.keys(), ...newMap.keys()]);
-          for (const productId of allProductIds) {
+          for (const productId of new Set([...oldMap.keys(), ...newMap.keys()])) {
             const oldQty = oldMap.get(productId) || 0;
             const newQty = newMap.get(productId) || 0;
             const diff = Utils.roundQty(newQty - oldQty);
             if (diff === 0) continue;
 
             const product = Inventory.find(productId);
-            if (!product) {
-              throw new Error(`المنتج (${productId}) غير موجود في المخزون`);
-            }
+            if (!product) throw new Error(`المنتج (${productId}) غير موجود`);
 
             const beforeStock = Utils.roundQty(product.stock);
             const afterStock = Utils.roundQty(beforeStock - diff);
-            if (afterStock < 0) {
-              throw new Error(`الرصيد غير كافٍ للمنتج ${product.name}`);
-            }
+            if (afterStock < 0) throw new Error(`رصيد غير كافٍ للمنتج ${product.name}`);
 
             product.stock = afterStock;
             product.updatedAt = data.updatedAt;
             movementsApplied++;
 
-            if (!wasCommitted) {
-              Inventory.recordMovement({
+            Inventory.recordMovement(
+              {
                 product,
-                type: 'sale',
-                quantity: -newQty,
+                type: !wasCommitted ? 'sale' : 'adjustment',
+                quantity: !wasCommitted ? -newQty : -diff,
                 beforeStock,
                 afterStock,
                 invoiceNumber: data.number,
-                note: `اعتماد بيع فاتورة رقم ${data.number}`
-              }, false);
-            } else {
-              const reasonText = diff > 0
-                ? `تسوية تعديل فاتورة (${data.number}): زيادة الكمية المباعة من ${Utils.formatQuantity(oldQty)} إلى ${Utils.formatQuantity(newQty)} (فرق -${Utils.formatQuantity(diff)})`
-                : `تسوية تعديل فاتورة (${data.number}): تخفيض الكمية المباعة من ${Utils.formatQuantity(oldQty)} إلى ${Utils.formatQuantity(newQty)} (إعادة +${Utils.formatQuantity(Math.abs(diff))})`;
-
-              Inventory.recordMovement({
-                product,
-                type: 'adjustment',
-                quantity: -diff,
-                beforeStock,
-                afterStock,
-                invoiceNumber: data.number,
-                note: reasonText
-              }, false);
-            }
+                note: !wasCommitted
+                  ? `اعتماد بيع فاتورة رقم ${data.number}`
+                  : diff > 0
+                    ? `تسوية تعديل (${data.number}): زيادة من ${oldQty} إلى ${newQty} (فرق -${diff})`
+                    : `تسوية تعديل (${data.number}): تخفيض من ${oldQty} إلى ${newQty} (إعادة +${Math.abs(diff)})`
+              },
+              false
+            );
           }
         }
 
@@ -939,7 +910,7 @@
           : [];
 
         if (existingEntry) {
-          const revisionRecord = {
+          revisions.unshift({
             revisionId: Utils.makeId('rev'),
             invoiceNumber: data.number,
             createdAt,
@@ -950,12 +921,8 @@
             totalAfter: Utils.roundMoney(data.totals?.total || 0),
             changes: this.buildDiffSummary(existingEntry, data),
             before: this.createSnapshot(existingEntry),
-            after: this.createSnapshot({
-              ...data,
-              inventoryCommitted: shouldCommitNow
-            })
-          };
-          revisions.unshift(revisionRecord);
+            after: this.createSnapshot({ ...data, inventoryCommitted: shouldCommitNow })
+          });
         }
 
         const record = {
@@ -967,7 +934,7 @@
           savedAt: nowIso,
           inventoryCommitted: shouldCommitNow,
           inventoryCommittedAt: shouldCommitNow
-            ? (existingEntry?.inventoryCommittedAt || this.state.inventoryCommittedAt || nowIso)
+            ? existingEntry?.inventoryCommittedAt || this.state.inventoryCommittedAt || nowIso
             : '',
           revisionHistory: revisions.slice(0, MAX_REVISIONS_PER_INVOICE),
           logoDataUrl: ''
@@ -980,11 +947,12 @@
           nextHistory.unshift(record);
         }
 
-        const invSaved = Inventory.save();
-        if (!invSaved) throw new Error('فشل حفظ بيانات المخزون');
-
-        const histSaved = Storage.write(STORAGE_KEYS.history, nextHistory.slice(0, MAX_HISTORY));
-        if (!histSaved) throw new Error('فشل حفظ سجل الفواتير');
+        if (
+          !Inventory.save() ||
+          !Storage.write(STORAGE_KEYS.history, nextHistory.slice(0, MAX_HISTORY))
+        ) {
+          throw new Error('فشل الحفظ');
+        }
 
         this.state.activeInvoiceId = record.invoiceId;
         this.state.invoiceCommitted = record.inventoryCommitted;
@@ -992,7 +960,6 @@
         this.state.createdAt = record.createdAt;
         this.state.updatedAt = record.updatedAt;
         this.state.revisionHistory = record.revisionHistory;
-
         this.updateModeUI();
         this.renderItems();
 
@@ -1004,24 +971,22 @@
           newlyCommitted: !wasCommitted && shouldCommitNow
         };
       } catch (error) {
-        console.error('فشل حفظ الفاتورة وتنفيذ التراجع:', error);
+        console.error('فشل الحفظ والتراجع:', error);
         Inventory.products = productsBackup;
         Inventory.movements = movementsBackup;
         Inventory.save();
         Storage.write(STORAGE_KEYS.history, historyBackup);
-        UI.showStatus('تعذر إتمام الحفظ وتم التراجع عن جميع التغييرات لحماية سلامة المخزون والفواتير.', true);
+        UI.showStatus('تعذر إتمام الحفظ وتم التراجع عن التغييرات.', true);
         return { ok: false, reason: 'rollback' };
       }
     },
 
     loadForEdit(invoiceId) {
-      const history = Storage.readHistory();
-      const entry = history.find(e => e.invoiceId === invoiceId);
+      const entry = Storage.readHistory().find((e) => e.invoiceId === invoiceId);
       if (!entry) {
-        UI.showStatus('تعذر العثور على الفاتورة المطلوبة.', true);
+        UI.showStatus('تعذر العثور على الفاتورة.', true);
         return false;
       }
-
       const f = UI.els;
       f.invoiceTitle.value = entry.title || 'فاتورة ضريبية مبسطة';
       f.invoiceNumber.value = entry.number || Utils.generateInvoiceNumber();
@@ -1029,7 +994,9 @@
       f.invoiceTime.value = entry.time || Utils.currentTimeIso();
       f.customerName.value = entry.customerName || '';
       f.whatsappNumber.value = entry.whatsappNumber || '';
-      f.sellerVatNumber.value = String(entry.vatNumber || '').replace(/\D/g, '').slice(0, 15);
+      f.sellerVatNumber.value = String(entry.vatNumber || '')
+        .replace(/\D/g, '')
+        .slice(0, 15);
       f.taxRate.value = String(entry.taxRate ?? 15);
       f.taxIncluded.checked = entry.taxIncluded !== false;
       f.invoiceTerms.value = entry.terms || '';
@@ -1040,39 +1007,22 @@
       this.state.inventoryCommittedAt = entry.inventoryCommittedAt || '';
       this.state.createdAt = entry.createdAt || entry.savedAt || '';
       this.state.updatedAt = entry.updatedAt || entry.savedAt || '';
-      this.state.revisionHistory = Array.isArray(entry.revisionHistory) ? [...entry.revisionHistory] : [];
+      this.state.revisionHistory = Array.isArray(entry.revisionHistory)
+        ? [...entry.revisionHistory]
+        : [];
+      this.state.zatcaPhase2 = Storage.normalizeZatcaPhase2(entry.zatcaPhase2);
 
       this.state.items = [];
       this.state.nextItemId = 1;
-      const items = Array.isArray(entry.items) && entry.items.length ? entry.items : [{}];
-      items.forEach(item => {
-        this.state.items.push({
-          id: this.state.nextItemId++,
-          productId: String(item.productId || ''),
-          partNumber: String(item.partNumber || ''),
-          description: String(item.description || ''),
-          quantity: Utils.positive(item.quantity, 1),
-          unitPrice: Utils.nonNegative(item.unitPrice, 0)
-        });
-      });
-
-      this.renderItems();
-      this.recalculate();
+      (entry.items && entry.items.length ? entry.items : [{}]).forEach((item) =>
+        this.addItem(item)
+      );
       this.updateModeUI();
       QR.refresh();
       UI.closeModal(UI.els.historyModal);
-      UI.showStatus(`تم تحميل الفاتورة ${entry.number} للتعديل. اضغط «حفظ التعديلات» بعد الانتهاء.`);
+      UI.showStatus(`تم تحميل الفاتورة ${entry.number} للتعديل.`);
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return true;
-    },
-
-    exitEditMode(resetForm = true) {
-      this.state.editingInvoiceId = null;
-      if (resetForm) {
-        this.resetToFreshInvoice();
-      } else {
-        this.updateModeUI();
-      }
     },
 
     resetToFreshInvoice() {
@@ -1092,31 +1042,33 @@
       this.state.createdAt = '';
       this.state.updatedAt = '';
       this.state.revisionHistory = [];
+      this.state.zatcaPhase2 = null;
 
       this.addItem({});
-      this.recalculate();
       this.updateModeUI();
       QR.refresh();
     },
 
     saveSettings() {
-      const settings = {
+      Storage.write(STORAGE_KEYS.settings, {
         vatNumber: UI.els.sellerVatNumber.value.trim(),
         taxRate: Utils.clamp(UI.els.taxRate.value, 0, 100),
         taxIncluded: UI.els.taxIncluded.checked,
         invoiceTitle: UI.els.invoiceTitle.value,
         terms: UI.els.invoiceTerms.value,
         logoDataUrl: this.state.logoDataUrl
-      };
-      Storage.write(STORAGE_KEYS.settings, settings);
+      });
     },
 
     loadSettings() {
-      const saved = Storage.read(STORAGE_KEYS.settings, null) ||
-                    Storage.read('yousefAutoPartsInvoiceSettingsV1', null);
+      const saved =
+        Storage.read(STORAGE_KEYS.settings, null) ||
+        Storage.read(LEGACY_STORAGE_KEYS.settings, null);
       if (!saved || typeof saved !== 'object') return;
       const f = UI.els;
-      f.sellerVatNumber.value = String(saved.vatNumber || '').replace(/\D/g, '').slice(0, 15);
+      f.sellerVatNumber.value = String(saved.vatNumber || '')
+        .replace(/\D/g, '')
+        .slice(0, 15);
       f.taxRate.value = String(saved.taxRate ?? 15);
       f.taxIncluded.checked = saved.taxIncluded !== false;
       f.invoiceTitle.value = String(saved.invoiceTitle || 'فاتورة ضريبية مبسطة');
@@ -1130,170 +1082,196 @@
       UI.els.logoPreviewWrap.hidden = !has;
       if (has) {
         UI.els.logoPreview.src = this.state.logoDataUrl;
-        UI.els.logoStatus.textContent = 'صورة المحل محفوظة داخل هذا الجهاز وتظهر في الفاتورة.';
       } else {
         UI.els.logoPreview.removeAttribute('src');
-        UI.els.logoStatus.textContent = 'تظهر الصورة في بيانات المحل والفاتورة. PNG أو JPG أو WebP، بحد أقصى 2 ميجابايت.';
       }
     },
 
     async handleLogoUpload(file) {
-      if (!file) return;
-      if (!file.type.startsWith('image/')) {
-        UI.showStatus('الملف المختار ليس صورة.', true);
-        return false;
+      if (!file?.type.startsWith('image/') || file.size > 2 * 1024 * 1024) {
+        UI.showStatus('اختر صورة صالحة أقل من 2 ميجابايت.', true);
+        return;
       }
-      if (file.size > 2 * 1024 * 1024) {
-        UI.showStatus('حجم صورة المحل أكبر من 2 ميجابايت.', true);
-        return false;
-      }
-      try {
-        const dataUrl = await this.resizeImage(file, 500, 500, 0.88);
-        this.state.logoDataUrl = dataUrl;
-        this.updateLogoPreview();
-        this.saveSettings();
-        UI.showStatus('تم حفظ الشعار داخل هذا الجهاز.');
-        return true;
-      } catch (error) {
-        UI.showStatus('تعذر قراءة الشعار المختار.', true);
-        console.error(error);
-        return false;
-      }
-    },
-
-    resizeImage(file, maxWidth, maxHeight, quality) {
-      return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onerror = reject;
-        reader.onload = () => {
-          const img = new Image();
-          img.onerror = reject;
-          img.onload = () => {
-            const ratio = Math.min(maxWidth / img.width, maxHeight / img.height, 1);
-            const canvas = document.createElement('canvas');
-            canvas.width = Math.max(1, Math.round(img.width * ratio));
-            canvas.height = Math.max(1, Math.round(img.height * ratio));
-            const ctx = canvas.getContext('2d');
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
-            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-            resolve(canvas.toDataURL('image/webp', quality));
-          };
-          img.src = String(reader.result);
-        };
+      const reader = new FileReader();
+      const dataUrl = await new Promise((res, rej) => {
+        reader.onerror = rej;
+        reader.onload = () => res(String(reader.result));
         reader.readAsDataURL(file);
       });
+      this.state.logoDataUrl = dataUrl;
+      this.updateLogoPreview();
+      this.saveSettings();
     },
 
     removeLogo() {
       this.state.logoDataUrl = '';
       this.updateLogoPreview();
       this.saveSettings();
-      UI.showStatus('تم حذف صورة المحل.');
     }
   };
 
-  // ============================================================
-  //  وحدة QR Code الداخلي لتعريف الفاتورة
-  // ============================================================
-
+  /* ==========================================================
+     6. وحدة QR (TLV المرحلة الأولى + دعم بيانات Phase 2 الواردة من خادم)
+     ========================================================== */
   const QR = {
-    buildPayloadFromData(data) {
-      const payloadObj = {
-        schema: 'yousef-internal-invoice-v1',
-        invoiceNumber: String(data.number || '').trim(),
-        seller: BUSINESS.name,
-        date: String(data.date || Utils.todayIso()),
-        time: Utils.formatTime(data.time || Utils.currentTimeIso()),
-        total: Utils.roundMoney(data.totals?.total || 0),
-        currency: 'SAR'
+    encodeTlvBase64(fields) {
+      const encoder = new TextEncoder();
+      const bytes = [];
+      for (const [tag, val] of fields) {
+        const enc = encoder.encode(String(val));
+        if (enc.length > 255) {
+          throw new Error(`قيمة الوسم ${tag} تجاوزت 255 بايت`);
+        }
+        bytes.push(tag, enc.length, ...enc);
+      }
+      let bin = '';
+      new Uint8Array(bytes).forEach((b) => {
+        bin += String.fromCharCode(b);
+      });
+      return btoa(bin);
+    },
+
+    buildPayload(data) {
+      const vat = String(data.vatNumber || '').trim();
+      const total = Utils.roundMoney(data.totals?.total || 0);
+      const tax = Utils.roundMoney(data.totals?.tax || 0);
+      const timestamp = `${data.date || Utils.todayIso()}T${Utils.formatTime(data.time || '00:00')}:00Z`;
+      const p2 = Storage.normalizeZatcaPhase2(data.zatcaPhase2);
+
+      if (/^\d{15}$/.test(vat) && total > 0) {
+        try {
+          const baseFields = [
+            [1, BUSINESS.name],
+            [2, vat],
+            [3, timestamp],
+            [4, total.toFixed(2)],
+            [5, tax.toFixed(2)]
+          ];
+          if (p2 && p2.xmlHash && p2.signature && p2.publicKey) {
+            const p2Fields = [
+              ...baseFields,
+              [6, p2.xmlHash],
+              [7, p2.signature],
+              [8, p2.publicKey]
+            ];
+            if (p2.caSignature) p2Fields.push([9, p2.caSignature]);
+            return {
+              mode: 'zatca-phase2-server-tlv',
+              payload: this.encodeTlvBase64(p2Fields)
+            };
+          }
+          return {
+            mode: 'zatca-phase1-tlv',
+            payload: this.encodeTlvBase64(baseFields)
+          };
+        } catch (err) {
+          console.warn('تعذر ترميز TLV، سيتم استخدام QR الداخلي:', err);
+        }
+      }
+
+      return {
+        mode: 'internal-json',
+        payload: JSON.stringify({
+          schema: 'yousef-internal-invoice-v1',
+          invoiceNumber: String(data.number || '').trim(),
+          seller: BUSINESS.name,
+          date: String(data.date || Utils.todayIso()),
+          time: Utils.formatTime(data.time || Utils.currentTimeIso()),
+          total,
+          currency: 'SAR'
+        })
       };
-      return JSON.stringify(payloadObj);
     },
 
     async refresh(customData = null) {
-      const canvas = UI.els.qrCanvas;
       const data = customData || Invoice.getInvoiceData();
-      const payload = this.buildPayloadFromData(data);
+      const { mode, payload } = this.buildPayload(data);
       Invoice.state.qrText = payload;
+      Invoice.state.qrMode = mode;
 
+      const canvas = UI.els.qrCanvas;
       if (!canvas) return payload;
-      this.clearCanvas(canvas);
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
       try {
         await this.draw(canvas, payload, 160);
-        UI.els.qrHint.textContent = `رمز QR جاهز (${data.number})`;
-      } catch (error) {
+        if (mode === 'zatca-phase2-server-tlv') {
+          UI.els.qrHint.textContent = 'TLV المرحلة الثانية (مرتبط ببيانات خادم)';
+        } else if (mode === 'zatca-phase1-tlv') {
+          UI.els.qrHint.textContent = 'TLV المرحلة الأولى (5 وسوم — غير موقّع Phase 2)';
+        } else {
+          UI.els.qrHint.textContent = 'رمز QR داخلي لتعريف الفاتورة (غير ضريبي)';
+        }
+      } catch (e) {
+        console.error(e);
         UI.els.qrHint.textContent = 'تعذر رسم رمز QR.';
-        console.error(error);
       }
       return payload;
     },
 
     draw(canvas, text, width) {
       return new Promise((resolve, reject) => {
-        if (!window.QRCode || typeof window.QRCode.toCanvas !== 'function') {
-          reject(new Error('مكتبة QR غير متاحة'));
-          return;
+        if (!window.QRCode?.toCanvas) {
+          return reject(new Error('مكتبة QR غير متاحة'));
         }
-        window.QRCode.toCanvas(canvas, text, {
-          width,
-          margin: 1,
-          errorCorrectionLevel: 'M',
-          color: { dark: '#111827', light: '#ffffff' }
-        }, error => error ? reject(error) : resolve());
+        window.QRCode.toCanvas(
+          canvas,
+          text,
+          {
+            width,
+            margin: 1,
+            errorCorrectionLevel: 'M',
+            color: { dark: '#111827', light: '#ffffff' }
+          },
+          (err) => (err ? reject(err) : resolve())
+        );
       });
-    },
-
-    clearCanvas(canvas) {
-      const ctx = canvas.getContext('2d');
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
     }
   };
 
-  // ============================================================
-  //  وحدة طباعة وإنشاء PDF (منفصلة تمامًا عن خصم المخزون)
-  // ============================================================
-
+  /* ==========================================================
+     7. الطباعة وتصدير PDF
+     ========================================================== */
   const Print = {
     async renderPrint(data) {
       const effectiveLogo = data.logoDataUrl || Invoice.state.logoDataUrl || '';
-      const qrPayload = QR.buildPayloadFromData(data);
+      const qrInfo = QR.buildPayload(data);
+      const rows = (data.items || [])
+        .map((item, i) => {
+          const v = Invoice.calculateItem(item, data.taxRate, data.taxIncluded);
+          return `
+            <tr>
+              <td>${i + 1}</td>
+              <td>${Utils.escapeHtml(item.partNumber || '—')}</td>
+              <td class="desc">${Utils.escapeHtml(item.description || '—')}</td>
+              <td>${Utils.formatNumber(item.quantity)}</td>
+              <td>${Utils.formatNumber(item.unitPrice)}</td>
+              <td>${Utils.formatNumber(v.subtotal)}</td>
+              <td>${Utils.formatNumber(v.tax)}</td>
+              <td>${Utils.formatNumber(v.total)}</td>
+            </tr>
+          `;
+        })
+        .join('');
 
-      const rows = data.items.map((item, index) => {
-        const v = Invoice.calculateItem(item, data.taxRate, data.taxIncluded);
-        return `
-          <tr>
-            <td>${index + 1}</td>
-            <td>${Utils.escapeHtml(item.partNumber || '—')}</td>
-            <td class="desc">${Utils.escapeHtml(item.description || '—')}</td>
-            <td>${Utils.formatNumber(item.quantity)}</td>
-            <td>${Utils.formatNumber(item.unitPrice)}</td>
-            <td>${Utils.formatNumber(v.subtotal)}</td>
-            <td>${Utils.formatNumber(v.tax)}</td>
-            <td>${Utils.formatNumber(v.total)}</td>
-          </tr>`;
-      }).join('');
+      const qrLabel =
+        qrInfo.mode === 'zatca-phase2-server-tlv'
+          ? 'TLV المرحلة الثانية (خادم)'
+          : qrInfo.mode === 'zatca-phase1-tlv'
+            ? 'TLV المرحلة الأولى (5 وسوم)'
+            : 'رمز تعريف داخلي';
+      const qrSub =
+        qrInfo.mode === 'zatca-phase2-server-tlv'
+          ? 'بيانات توقيع مرفقة'
+          : 'بدون توقيع Phase 2';
 
-      const logo = effectiveLogo
-        ? `<img class="print-logo" src="${effectiveLogo}" alt="شعار المنشأة">`
-        : '<div></div>';
-      const vatLine = data.vatNumber
-        ? `<div><strong>الرقم الضريبي:</strong> <span dir="ltr">${Utils.escapeHtml(data.vatNumber)}</span></div>`
-        : '';
-      const customerLine = data.customerName
-        ? `<div><strong>اسم العميل:</strong> ${Utils.escapeHtml(data.customerName)}</div>`
-        : '';
-      const terms = data.terms
-        ? `<div class="print-terms"><strong>ملاحظات وشروط:</strong><br>${Utils.escapeHtml(data.terms)}</div>`
-        : '';
-
-      const container = UI.els.invoicePrintContainer;
-      container.innerHTML = `
+      UI.els.invoicePrintContainer.innerHTML = `
         <div class="print-sheet">
           <div class="print-header">
-            <div>${logo}</div>
+            <div>${effectiveLogo ? `<img class="print-logo" src="${effectiveLogo}" alt="شعار المنشأة">` : ''}</div>
             <div class="print-header-center">
               <h1>${Utils.escapeHtml(data.title)}</h1>
               <p>${Utils.escapeHtml(BUSINESS.name)}</p>
@@ -1304,24 +1282,22 @@
               <div><strong>وقت البيع:</strong><br><span dir="ltr">${Utils.escapeHtml(Utils.formatTime(data.time))}</span></div>
             </div>
           </div>
-
           <div class="print-business">
             <div><strong>اسم المنشأة:</strong> ${Utils.escapeHtml(BUSINESS.name)}</div>
             <div><strong>السجل التجاري:</strong> <span dir="ltr">${Utils.escapeHtml(BUSINESS.commercialRegistration)}</span></div>
             <div class="wide"><strong>الموقع:</strong> ${Utils.escapeHtml(BUSINESS.address)}</div>
-            ${vatLine}
-            ${customerLine}
+            ${data.vatNumber ? `<div><strong>الرقم الضريبي:</strong> <span dir="ltr">${Utils.escapeHtml(data.vatNumber)}</span></div>` : ''}
+            ${data.customerName ? `<div><strong>اسم العميل:</strong> ${Utils.escapeHtml(data.customerName)}</div>` : ''}
           </div>
-
           <table class="print-table">
             <thead>
               <tr>
-                <th>#</th><th>رقم القطعة</th><th>الوصف</th><th>الكمية</th><th>سعر الوحدة</th><th>قبل الضريبة</th><th>الضريبة</th><th>الإجمالي</th>
+                <th>#</th><th>رقم القطعة</th><th>الوصف</th><th>الكمية</th>
+                <th>سعر الوحدة</th><th>قبل الضريبة</th><th>الضريبة</th><th>الإجمالي</th>
               </tr>
             </thead>
             <tbody>${rows}</tbody>
           </table>
-
           <div class="print-bottom">
             <div class="print-summary">
               <div><span>المجموع قبل الضريبة</span><strong>${Utils.formatMoney(data.totals.subtotal)}</strong></div>
@@ -1330,19 +1306,17 @@
             </div>
             <div class="print-qr">
               <canvas id="printQrCanvas" width="130" height="130"></canvas>
-              <div class="print-qr-label">رمز تعريف الفاتورة</div>
-              <div class="print-qr-sub">QR داخلي (غير ضريبي)</div>
+              <div class="print-qr-label">${qrLabel}</div>
+              <div class="print-qr-sub">${qrSub}</div>
             </div>
           </div>
-          ${terms}
-          <div class="print-footer">
-            ${Utils.escapeHtml(BUSINESS.name)} — السجل التجاري <span dir="ltr">${Utils.escapeHtml(BUSINESS.commercialRegistration)}</span>
-          </div>
-        </div>`;
+          ${data.terms ? `<div class="print-terms"><strong>ملاحظات وشروط:</strong><br>${Utils.escapeHtml(data.terms)}</div>` : ''}
+          <div class="print-footer">${Utils.escapeHtml(BUSINESS.name)} — السجل التجاري <span dir="ltr">${Utils.escapeHtml(BUSINESS.commercialRegistration)}</span></div>
+        </div>
+      `;
 
-      const printCanvas = document.getElementById('printQrCanvas');
-      await QR.draw(printCanvas, qrPayload, 130);
-      return container.querySelector('.print-sheet');
+      await QR.draw(document.getElementById('printQrCanvas'), qrInfo.payload, 130);
+      return UI.els.invoicePrintContainer.querySelector('.print-sheet');
     },
 
     async createPdfBlob(data) {
@@ -1352,7 +1326,11 @@
       const sheet = await this.renderPrint(data);
       await document.fonts?.ready;
       const container = UI.els.invoicePrintContainer;
-      const previous = { left: container.style.left, top: container.style.top, zIndex: container.style.zIndex };
+      const prev = {
+        left: container.style.left,
+        top: container.style.top,
+        zIndex: container.style.zIndex
+      };
       container.style.left = '0';
       container.style.top = '0';
       container.style.zIndex = '-1';
@@ -1362,43 +1340,56 @@
           scale: 2,
           backgroundColor: '#ffffff',
           useCORS: true,
-          logging: false,
-          windowWidth: sheet.scrollWidth,
-          windowHeight: sheet.scrollHeight
+          logging: false
         });
         const { jsPDF } = window.jspdf;
-        const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
+        const pdf = new jsPDF({
+          orientation: 'portrait',
+          unit: 'mm',
+          format: 'a4',
+          compress: true
+        });
         const pageWidthMm = 210;
         const pageHeightMm = 297;
-        const pageHeightPx = Math.floor(canvas.width * pageHeightMm / pageWidthMm);
+        const pageHeightPx = Math.floor((canvas.width * pageHeightMm) / pageWidthMm);
         let offsetY = 0;
         let page = 0;
+
         while (offsetY < canvas.height) {
           const sliceHeight = Math.min(pageHeightPx, canvas.height - offsetY);
           const pageCanvas = document.createElement('canvas');
           pageCanvas.width = canvas.width;
           pageCanvas.height = sliceHeight;
-          pageCanvas.getContext('2d').drawImage(canvas, 0, offsetY, canvas.width, sliceHeight, 0, 0, canvas.width, sliceHeight);
-          const imageData = pageCanvas.toDataURL('image/jpeg', 0.94);
-          const imageHeightMm = sliceHeight * pageWidthMm / canvas.width;
+          pageCanvas
+            .getContext('2d')
+            .drawImage(canvas, 0, offsetY, canvas.width, sliceHeight, 0, 0, canvas.width, sliceHeight);
+
           if (page > 0) pdf.addPage();
-          pdf.addImage(imageData, 'JPEG', 0, 0, pageWidthMm, imageHeightMm, undefined, 'FAST');
+          pdf.addImage(
+            pageCanvas.toDataURL('image/jpeg', 0.94),
+            'JPEG',
+            0,
+            0,
+            pageWidthMm,
+            (sliceHeight * pageWidthMm) / canvas.width,
+            undefined,
+            'FAST'
+          );
           offsetY += sliceHeight;
           page++;
         }
         return pdf.output('blob');
       } finally {
-        container.style.left = previous.left;
-        container.style.top = previous.top;
-        container.style.zIndex = previous.zIndex;
+        container.style.left = prev.left;
+        container.style.top = prev.top;
+        container.style.zIndex = prev.zIndex;
       }
     }
   };
 
-  // ============================================================
-  //  وحدة واتساب
-  // ============================================================
-
+  /* ==========================================================
+     8. مشاركة واتساب
+     ========================================================== */
   const WhatsApp = {
     buildMessage(data) {
       const lines = [
@@ -1407,27 +1398,25 @@
         `تاريخ البيع: ${Utils.formatDate(data.date)}`,
         `الوقت: ${Utils.formatTime(data.time)}`
       ];
-      if (data.customerName) {
-        lines.push(`العميل: ${data.customerName}`);
-      }
-      lines.push(`الإجمالي: ${Utils.formatMoney(data.totals.total)}`);
-      lines.push('تم تجهيز ملف الفاتورة بصيغة PDF.');
+      if (data.customerName) lines.push(`العميل: ${data.customerName}`);
+      lines.push(
+        `الإجمالي: ${Utils.formatMoney(data.totals.total)}`,
+        'تم تجهيز ملف الفاتورة بصيغة PDF.'
+      );
       return lines.join('\n');
     },
 
     buildUrl(numberValue, message) {
       const number = Utils.normalizeWhatsapp(numberValue);
-      const encoded = encodeURIComponent(message);
       return number
-        ? `https://wa.me/${number}?text=${encoded}`
-        : `https://api.whatsapp.com/send?text=${encoded}`;
+        ? `https://wa.me/${number}?text=${encodeURIComponent(message)}`
+        : `https://api.whatsapp.com/send?text=${encodeURIComponent(message)}`;
     }
   };
 
-  // ============================================================
-  //  وحدة التحكم الرئيسية (Controller) - ربط الأحداث والتهيئة
-  // ============================================================
-
+  /* ==========================================================
+     9. تشغيل التطبيق وربط الأحداث
+     ========================================================== */
   const App = {
     init() {
       UI.init();
@@ -1435,168 +1424,210 @@
       Inventory.load();
       Storage.readHistory();
       this.setupEventListeners();
-      this.initializeInvoice();
+      Invoice.resetToFreshInvoice();
       this.renderDashboard();
       this.renderProductsTable();
       this.renderProductPicker();
       this.applyLatinInputs();
     },
 
-    initializeInvoice() {
-      Invoice.resetToFreshInvoice();
-    },
-
     setupEventListeners() {
       const f = UI.els;
 
-      // بنود الفاتورة
       f.addItemBtn.addEventListener('click', () => Invoice.addItem());
       f.addFromInventoryBtn.addEventListener('click', () => this.openProductPicker());
 
-      f.itemsBody.addEventListener('input', this.handleItemInput.bind(this));
-      f.itemsBody.addEventListener('click', this.handleItemClick.bind(this));
+      f.itemsBody.addEventListener('input', (e) => {
+        const input = e.target.closest('input[data-field]');
+        if (!input) return;
+        const row = input.closest('tr[data-id]');
+        const item = Invoice.state.items.find((it) => it.id === Number(row.dataset.id));
+        if (!item) return;
 
-      // تغييرات الفاتورة (تُحدّث الحسابات وQR مباشرة دون تغيير رقم الفاتورة)
-      [f.invoiceTitle, f.invoiceDate, f.invoiceTime, f.taxRate, f.invoiceTerms].forEach(el =>
-        el.addEventListener('input', this.handleInvoiceChange.bind(this))
-      );
-      f.customerName.addEventListener('input', () => {
-        // اسم العميل لا يدخل في QR حمايةً للخصوصية، لكنه يُحفظ مع الفاتورة
+        if (input.dataset.field === 'quantity') {
+          item.quantity = Utils.positive(input.value, 1);
+        } else if (input.dataset.field === 'unitPrice') {
+          item.unitPrice = Utils.nonNegative(input.value, 0);
+        } else {
+          item[input.dataset.field] = input.value;
+        }
+        Invoice.recalculate();
+        QR.refresh();
       });
+
+      f.itemsBody.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-delete-item]');
+        if (!btn) return;
+        const id = Number(btn.closest('tr[data-id]').dataset.id);
+        if (Invoice.state.items.length === 1) {
+          Invoice.state.items[0] = {
+            id: Invoice.state.items[0].id,
+            productId: '',
+            partNumber: '',
+            description: '',
+            quantity: 1,
+            unitPrice: 0
+          };
+        } else {
+          Invoice.state.items = Invoice.state.items.filter((it) => it.id !== id);
+        }
+        Invoice.renderItems();
+        Invoice.recalculate();
+        QR.refresh();
+      });
+
+      [f.invoiceTitle, f.invoiceDate, f.invoiceTime, f.taxRate, f.invoiceTerms].forEach((el) =>
+        el.addEventListener('input', () => {
+          Invoice.recalculate();
+          if (!Invoice.isEditing()) Invoice.saveSettings();
+          QR.refresh();
+        })
+      );
+
       f.invoiceNumber.addEventListener('input', () => {
         Invoice.recalculate();
         Invoice.updateModeUI();
         QR.refresh();
       });
-      f.taxIncluded.addEventListener('change', this.handleInvoiceChange.bind(this));
+
+      f.customerName.addEventListener('input', () => {
+        // اسم العميل يظهر في المعاينة والطباعة ولا يُدرج في QR
+      });
+
+      f.taxIncluded.addEventListener('change', () => {
+        Invoice.recalculate();
+        if (!Invoice.isEditing()) Invoice.saveSettings();
+        QR.refresh();
+      });
+
       f.sellerVatNumber.addEventListener('input', () => {
-        f.sellerVatNumber.value = Utils.toLatinDigits(f.sellerVatNumber.value).replace(/\D/g, '').slice(0, 15);
+        f.sellerVatNumber.value = Utils.toLatinDigits(f.sellerVatNumber.value)
+          .replace(/\D/g, '')
+          .slice(0, 15);
         Invoice.saveSettings();
         QR.refresh();
       });
+
       f.whatsappNumber.addEventListener('input', () => {
-        f.whatsappNumber.value = Utils.toLatinDigits(f.whatsappNumber.value).replace(/[^0-9+]/g, '').slice(0, 18);
+        f.whatsappNumber.value = Utils.toLatinDigits(f.whatsappNumber.value)
+          .replace(/[^0-9+]/g, '')
+          .slice(0, 18);
       });
 
-      // الشعار
       f.logoUpload.addEventListener('change', async (e) => {
-        const file = e.target.files?.[0];
-        if (file) {
-          await Invoice.handleLogoUpload(file);
+        if (e.target.files?.[0]) {
+          await Invoice.handleLogoUpload(e.target.files[0]);
           e.target.value = '';
         }
       });
       f.removeLogoBtn.addEventListener('click', () => Invoice.removeLogo());
 
-      // أزرار وضع تعديل الفاتورة
       f.saveEditsBtn.addEventListener('click', () => this.saveEditedInvoice());
       f.saveEditBannerBtn.addEventListener('click', () => this.saveEditedInvoice());
-      f.cancelEditBtn.addEventListener('click', () => this.cancelInvoiceEdit());
-      f.cancelEditBannerBtn.addEventListener('click', () => this.cancelInvoiceEdit());
+      f.cancelEditBtn.addEventListener('click', () => {
+        if (window.confirm('إلغاء التعديل والعودة لفاتورة جديدة؟')) Invoice.resetToFreshInvoice();
+      });
+      f.cancelEditBannerBtn.addEventListener('click', () => {
+        if (window.confirm('إلغاء التعديل والعودة لفاتورة جديدة؟')) Invoice.resetToFreshInvoice();
+      });
 
-      // أزرار الإجراءات النهائية
-      f.savePdfBtn.addEventListener('click', () => this.runAction(f.savePdfBtn, this.savePdf.bind(this)));
-      f.sharePdfBtn.addEventListener('click', () => this.runAction(f.sharePdfBtn, this.sharePdf.bind(this)));
-      f.printBtn.addEventListener('click', () => this.runAction(f.printBtn, this.printInvoice.bind(this)));
-      f.newInvoiceBtn.addEventListener('click', () => this.newInvoice());
+      f.savePdfBtn.addEventListener('click', () => this.runAction(f.savePdfBtn, () => this.savePdf()));
+      f.sharePdfBtn.addEventListener('click', () => this.runAction(f.sharePdfBtn, () => this.sharePdf()));
+      f.printBtn.addEventListener('click', () => this.runAction(f.printBtn, () => this.printInvoice()));
+      f.newInvoiceBtn.addEventListener('click', () => {
+        if (window.confirm('فتح فاتورة جديدة؟')) Invoice.resetToFreshInvoice();
+      });
 
-      // إدارة المنتجات
-      [f.productsBtn, f.openProductsBtn].forEach(btn => btn.addEventListener('click', () => this.openProducts()));
-      f.closeProductsBtn.addEventListener('click', () => UI.closeModal(f.productsModal));
-      f.productsModal.querySelectorAll('[data-close-products]').forEach(el =>
-        el.addEventListener('click', () => UI.closeModal(f.productsModal))
+      [f.productsBtn, f.openProductsBtn].forEach((btn) =>
+        btn.addEventListener('click', () => this.openProducts())
       );
-      f.productForm.addEventListener('submit', this.saveProduct.bind(this));
+      f.closeProductsBtn.addEventListener('click', () => UI.closeModal(f.productsModal));
+      f.productsModal
+        .querySelectorAll('[data-close-products]')
+        .forEach((el) => el.addEventListener('click', () => UI.closeModal(f.productsModal)));
+      f.productForm.addEventListener('submit', (e) => this.saveProduct(e));
       f.resetProductBtn.addEventListener('click', () => UI.resetProductForm());
       f.productSearch.addEventListener('input', () => this.renderProductsTable());
-      f.productsBody.addEventListener('click', this.handleProductTableClick.bind(this));
+      f.productsBody.addEventListener('click', (e) => this.handleProductTableClick(e));
       f.exportProductsCsvBtn.addEventListener('click', () => this.exportProductsCsv());
 
-      // منتقي المنتجات
+      f.lowStockPreview.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-low-product]');
+        if (!btn) return;
+        this.openProducts();
+        const p = Inventory.find(btn.dataset.lowProduct);
+        if (!p) return;
+        f.productId.value = p.id;
+        f.productName.value = p.name;
+        f.productPartNumber.value = p.partNumber;
+        f.productBarcode.value = p.barcode;
+        f.productBrand.value = p.brand;
+        f.productCostPrice.value = p.costPrice;
+        f.productSalePrice.value = p.salePrice;
+        f.productStock.value = p.stock;
+        f.productMinStock.value = p.minStock;
+        f.productVehicles.value = p.vehicles;
+        f.productShelf.value = p.shelf;
+        f.productNotes.value = p.notes;
+      });
+
       f.closePickerBtn.addEventListener('click', () => UI.closeModal(f.productPickerModal));
-      f.productPickerModal.querySelectorAll('[data-close-picker]').forEach(el =>
-        el.addEventListener('click', () => UI.closeModal(f.productPickerModal))
-      );
+      f.productPickerModal
+        .querySelectorAll('[data-close-picker]')
+        .forEach((el) => el.addEventListener('click', () => UI.closeModal(f.productPickerModal)));
       f.pickerSearch.addEventListener('input', () => this.renderProductPicker());
-      f.pickerList.addEventListener('click', this.handlePickerClick.bind(this));
+      f.pickerList.addEventListener('click', (e) => this.handlePickerClick(e));
 
-      // حركات المخزون
-      f.openMovementsBtn.addEventListener('click', () => this.openMovements());
+      f.openMovementsBtn.addEventListener('click', () => {
+        this.renderMovements();
+        UI.openModal(f.movementsModal);
+      });
       f.closeMovementsBtn.addEventListener('click', () => UI.closeModal(f.movementsModal));
-      f.movementsModal.querySelectorAll('[data-close-movements]').forEach(el =>
-        el.addEventListener('click', () => UI.closeModal(f.movementsModal))
-      );
+      f.movementsModal
+        .querySelectorAll('[data-close-movements]')
+        .forEach((el) => el.addEventListener('click', () => UI.closeModal(f.movementsModal)));
 
-      // نسخ احتياطية
       f.exportBackupBtn.addEventListener('click', () => this.exportBackup());
       f.importBackupInput.addEventListener('change', (e) => this.importBackup(e));
 
-      // الفواتير المحفوظة
-      f.historyBtn.addEventListener('click', () => this.openHistory());
+      f.historyBtn.addEventListener('click', () => {
+        f.historySearch.value = '';
+        this.renderHistory();
+        UI.openModal(f.historyModal);
+      });
       f.closeHistoryBtn.addEventListener('click', () => UI.closeModal(f.historyModal));
-      f.historyModal.querySelectorAll('[data-close-history]').forEach(el =>
-        el.addEventListener('click', () => UI.closeModal(f.historyModal))
-      );
+      f.historyModal
+        .querySelectorAll('[data-close-history]')
+        .forEach((el) => el.addEventListener('click', () => UI.closeModal(f.historyModal)));
       f.historySearch.addEventListener('input', () => this.renderHistory());
-      f.historyList.addEventListener('click', this.handleHistoryListClick.bind(this));
+      f.historyList.addEventListener('click', (e) => this.handleHistoryListClick(e));
 
-      // سجل تعديلات الفاتورة
       f.closeRevisionsBtn.addEventListener('click', () => UI.closeModal(f.revisionsModal));
-      f.revisionsModal.querySelectorAll('[data-close-revisions]').forEach(el =>
-        el.addEventListener('click', () => UI.closeModal(f.revisionsModal))
-      );
+      f.revisionsModal
+        .querySelectorAll('[data-close-revisions]')
+        .forEach((el) => el.addEventListener('click', () => UI.closeModal(f.revisionsModal)));
 
-      // مفتاح Esc
       document.addEventListener('keydown', (e) => {
-        if (e.key !== 'Escape') return;
-        UI.closeModal(f.revisionsModal);
-        UI.closeModal(f.productsModal);
-        UI.closeModal(f.productPickerModal);
-        UI.closeModal(f.movementsModal);
-        UI.closeModal(f.historyModal);
+        if (e.key === 'Escape') {
+          [
+            f.revisionsModal,
+            f.productsModal,
+            f.productPickerModal,
+            f.movementsModal,
+            f.historyModal
+          ].forEach((m) => UI.closeModal(m));
+        }
       });
     },
 
-    handleInvoiceChange() {
-      const rate = Utils.clamp(UI.els.taxRate.value, 0, 100);
-      if (String(rate) !== UI.els.taxRate.value && document.activeElement !== UI.els.taxRate) {
-        UI.els.taxRate.value = String(rate);
-      }
-      Invoice.recalculate();
-      if (!Invoice.isEditing()) {
-        Invoice.saveSettings();
-      }
-      QR.refresh();
-    },
-
-    handleItemInput(e) {
-      const input = e.target.closest('input[data-field]');
-      if (!input) return;
-      const row = input.closest('tr[data-id]');
-      const item = Invoice.state.items.find(it => it.id === Number(row.dataset.id));
-      if (!item) return;
-      const field = input.dataset.field;
-      if (field === 'quantity') item.quantity = Utils.positive(input.value, 1);
-      else if (field === 'unitPrice') item.unitPrice = Utils.nonNegative(input.value, 0);
-      else item[field] = input.value;
-      Invoice.recalculate();
-      QR.refresh();
-    },
-
-    handleItemClick(e) {
-      const btn = e.target.closest('[data-delete-item]');
-      if (!btn) return;
-      const row = btn.closest('tr[data-id]');
-      const id = Number(row.dataset.id);
-      if (Invoice.state.items.length === 1) {
-        const first = Invoice.state.items[0];
-        Invoice.state.items[0] = { id: first.id, productId: '', partNumber: '', description: '', quantity: 1, unitPrice: 0 };
-      } else {
-        Invoice.state.items = Invoice.state.items.filter(it => it.id !== id);
-      }
-      Invoice.renderItems();
-      Invoice.recalculate();
-      QR.refresh();
+    async saveEditedInvoice() {
+      if (!Invoice.isEditing()) return;
+      const res = Invoice.persistInvoice(Invoice.getInvoiceData(), { commitIfDraft: false });
+      if (!res.ok) return;
+      await QR.refresh(res.record);
+      this.renderDashboard();
+      this.renderProductsTable();
+      UI.showStatus(`تم حفظ التعديلات على الفاتورة ${res.record.number}.`);
     },
 
     openProductPicker() {
@@ -1608,699 +1639,361 @@
       UI.els.pickerSearch.value = '';
       this.renderProductPicker();
       UI.openModal(UI.els.productPickerModal);
-      setTimeout(() => UI.els.pickerSearch.focus(), 50);
     },
 
     handlePickerClick(e) {
       const btn = e.target.closest('[data-picker-add]');
       if (!btn) return;
-      const productId = btn.dataset.pickerAdd;
-      const product = Inventory.find(productId);
+      const product = Inventory.find(btn.dataset.pickerAdd);
       if (!product) return;
-
-      const existing = Invoice.state.items.find(it => it.productId === product.id);
-      const alreadyReservedInOriginal = this.getOriginalCommittedQtyForProduct(product.id);
-      const maxAllowed = Utils.roundQty(product.stock + alreadyReservedInOriginal);
-
-      if (maxAllowed <= 0) {
-        UI.showStatus(`المنتج "${product.name}" منتهي من المخزون.`, true);
-        return;
-      }
-
+      const existing = Invoice.state.items.find((it) => it.productId === product.id);
       if (existing) {
-        if (existing.quantity + 1 > maxAllowed) {
-          UI.showStatus(`الكمية المطلوبة من "${product.name}" أكبر من المتاح (${Utils.formatQuantity(maxAllowed)}).`, true);
-          return;
-        }
         existing.quantity += 1;
-        Invoice.renderItems();
-        Invoice.recalculate();
-        QR.refresh();
-        UI.closeModal(UI.els.productPickerModal);
-        UI.showStatus(`تمت زيادة كمية ${product.name} في الفاتورة.`);
-        return;
-      }
-
-      const emptyManual = Invoice.state.items.find(it =>
-        !it.productId && !it.partNumber.trim() && !it.description.trim() && Number(it.unitPrice) === 0
-      );
-      const model = {
-        productId: product.id,
-        partNumber: product.partNumber,
-        description: product.name,
-        quantity: 1,
-        unitPrice: product.salePrice
-      };
-      if (emptyManual) {
-        Object.assign(emptyManual, model);
-        Invoice.renderItems();
-        Invoice.recalculate();
       } else {
-        Invoice.addItem(model);
+        Invoice.addItem({
+          productId: product.id,
+          partNumber: product.partNumber,
+          description: product.name,
+          quantity: 1,
+          unitPrice: product.salePrice
+        });
       }
+      Invoice.renderItems();
+      Invoice.recalculate();
       QR.refresh();
       UI.closeModal(UI.els.productPickerModal);
-      UI.showStatus(`تمت إضافة ${product.name} من المخزون.`);
-    },
-
-    getOriginalCommittedQtyForProduct(productId) {
-      if (!Invoice.isEditing() || !Invoice.state.invoiceCommitted) return 0;
-      const entry = Storage.readHistory().find(e => e.invoiceId === Invoice.state.editingInvoiceId);
-      if (!entry || !entry.inventoryCommitted) return 0;
-      return Utils.aggregateLinkedItems(entry.items).get(productId) || 0;
     },
 
     renderProductPicker() {
-      const list = UI.els.pickerList;
-      const query = UI.els.pickerSearch.value;
-      const products = Inventory.search(query);
-      if (!products.length) {
-        list.innerHTML = '<div class="history-empty">ما لقيت منتج مطابق.</div>';
-        return;
-      }
-      const fragment = document.createDocumentFragment();
-      products.forEach(product => {
-        const status = Inventory.stockStatus(product);
-        const reserved = this.getOriginalCommittedQtyForProduct(product.id);
-        const canAdd = (product.stock + reserved) > 0;
-        const div = document.createElement('article');
-        div.className = 'picker-product';
-        div.innerHTML = `
-          <div>
-            <h3>${Utils.escapeHtml(product.name)}</h3>
-            <p>${Utils.escapeHtml([product.partNumber, product.brand, product.vehicles].filter(Boolean).join(' — ') || 'بدون تفاصيل إضافية')}</p>
-            <div class="picker-meta">
-              <span>السعر: <b>${Utils.formatMoney(product.salePrice)}</b></span>
-              <span>المتوفر: <b>${Utils.formatQuantity(product.stock)}</b></span>
-              <span class="stock-badge ${status.className}">${status.label}</span>
-            </div>
-          </div>
-          <button class="btn btn-primary" type="button" data-picker-add="${product.id}" ${!canAdd ? 'disabled' : ''}>إضافة</button>
-        `;
-        fragment.appendChild(div);
-      });
-      list.innerHTML = '';
-      list.appendChild(fragment);
+      const products = Inventory.search(UI.els.pickerSearch.value);
+      UI.els.pickerList.innerHTML = products.length
+        ? products
+            .map((p) => {
+              const s = Inventory.stockStatus(p);
+              return `
+                <article class="picker-product">
+                  <div>
+                    <h3>${Utils.escapeHtml(p.name)}</h3>
+                    <div class="picker-meta">
+                      <span>السعر: <b>${Utils.formatMoney(p.salePrice)}</b></span>
+                      <span>المتوفر: <b>${Utils.formatQuantity(p.stock)}</b></span>
+                      <span class="stock-badge ${s.className}">${s.label}</span>
+                    </div>
+                  </div>
+                  <button class="btn btn-primary" type="button" data-picker-add="${p.id}">إضافة</button>
+                </article>
+              `;
+            })
+            .join('')
+        : '<div class="history-empty">لا توجد منتجات مطابقة.</div>';
     },
 
-    // --- إدارة المنتجات ---
     openProducts() {
       this.renderProductsTable();
       UI.openModal(UI.els.productsModal);
-      setTimeout(() => UI.els.productSearch.focus(), 50);
     },
 
     renderProductsTable() {
-      const tbody = UI.els.productsBody;
-      const empty = UI.els.productsEmpty;
-      const query = UI.els.productSearch.value;
-      const products = Inventory.search(query);
-      empty.hidden = products.length > 0;
-      const fragment = document.createDocumentFragment();
-      products.forEach(product => {
-        const status = Inventory.stockStatus(product);
-        const tr = document.createElement('tr');
-        tr.innerHTML = `
-          <td class="product-name-cell">
-            <strong>${Utils.escapeHtml(product.name)}</strong>
-            <small>${Utils.escapeHtml([product.brand, product.vehicles, product.shelf ? `رف ${product.shelf}` : ''].filter(Boolean).join(' — '))}</small>
-          </td>
-          <td>${Utils.escapeHtml(product.partNumber || '—')}</td>
-          <td>${Utils.escapeHtml(product.barcode || '—')}</td>
-          <td>${Utils.formatNumber(product.costPrice)}</td>
-          <td>${Utils.formatNumber(product.salePrice)}</td>
-          <td><strong>${Utils.formatQuantity(product.stock)}</strong></td>
-          <td><span class="stock-badge ${status.className}">${status.label}</span></td>
-          <td>
-            <div class="table-actions">
-              <button type="button" class="mini-btn add" data-product-add="${product.id}" ${product.stock <= 0 ? 'disabled' : ''}>للفاتورة</button>
-              <button type="button" class="mini-btn edit" data-product-edit="${product.id}">تعديل</button>
-              <button type="button" class="mini-btn delete" data-product-delete="${product.id}">حذف</button>
-            </div>
-          </td>
-        `;
-        fragment.appendChild(tr);
-      });
-      tbody.innerHTML = '';
-      tbody.appendChild(fragment);
+      const products = Inventory.search(UI.els.productSearch.value);
+      UI.els.productsEmpty.hidden = products.length > 0;
+      UI.els.productsBody.innerHTML = products
+        .map((p) => {
+          const s = Inventory.stockStatus(p);
+          return `
+            <tr>
+              <td class="product-name-cell"><strong>${Utils.escapeHtml(p.name)}</strong></td>
+              <td>${Utils.escapeHtml(p.partNumber || '—')}</td>
+              <td>${Utils.escapeHtml(p.barcode || '—')}</td>
+              <td>${Utils.formatNumber(p.costPrice)}</td>
+              <td>${Utils.formatNumber(p.salePrice)}</td>
+              <td><strong>${Utils.formatQuantity(p.stock)}</strong></td>
+              <td><span class="stock-badge ${s.className}">${s.label}</span></td>
+              <td>
+                <button type="button" class="mini-btn edit" data-product-edit="${p.id}">تعديل</button>
+                <button type="button" class="mini-btn delete" data-product-delete="${p.id}">حذف</button>
+              </td>
+            </tr>
+          `;
+        })
+        .join('');
     },
 
     handleProductTableClick(e) {
-      const target = e.target.closest('[data-product-add], [data-product-edit], [data-product-delete]');
-      if (!target) return;
-      const id = target.dataset.productAdd || target.dataset.productEdit || target.dataset.productDelete;
-      if (target.dataset.productAdd) {
-        this.addProductToInvoice(id);
-        UI.closeModal(UI.els.productsModal);
-      } else if (target.dataset.productEdit) {
-        this.editProduct(id);
-      } else if (target.dataset.productDelete) {
-        this.deleteProduct(id);
+      const editBtn = e.target.closest('[data-product-edit]');
+      const delBtn = e.target.closest('[data-product-delete]');
+      if (editBtn) {
+        const p = Inventory.find(editBtn.dataset.productEdit);
+        if (!p) return;
+        const f = UI.els;
+        f.productId.value = p.id;
+        f.productName.value = p.name;
+        f.productPartNumber.value = p.partNumber;
+        f.productBarcode.value = p.barcode;
+        f.productBrand.value = p.brand;
+        f.productCostPrice.value = p.costPrice;
+        f.productSalePrice.value = p.salePrice;
+        f.productStock.value = p.stock;
+        f.productMinStock.value = p.minStock;
+        f.productVehicles.value = p.vehicles;
+        f.productShelf.value = p.shelf;
+        f.productNotes.value = p.notes;
+      } else if (delBtn) {
+        const p = Inventory.find(delBtn.dataset.productDelete);
+        if (!p || !window.confirm(`حذف "${p.name}"؟`)) return;
+        Inventory.products = Inventory.products.filter((x) => x.id !== p.id);
+        Inventory.save();
+        this.renderDashboard();
+        this.renderProductsTable();
+        this.renderProductPicker();
       }
-    },
-
-    addProductToInvoice(productId) {
-      const product = Inventory.find(productId);
-      if (!product) return;
-      const reserved = this.getOriginalCommittedQtyForProduct(product.id);
-      const maxAllowed = Utils.roundQty(product.stock + reserved);
-      if (maxAllowed <= 0) {
-        UI.showStatus(`المنتج "${product.name}" منتهي من المخزون.`, true);
-        return;
-      }
-      const existing = Invoice.state.items.find(it => it.productId === product.id);
-      if (existing) {
-        if (existing.quantity + 1 > maxAllowed) {
-          UI.showStatus(`الكمية المطلوبة من "${product.name}" أكبر من المتوفر.`, true);
-          return;
-        }
-        existing.quantity += 1;
-        Invoice.renderItems();
-        Invoice.recalculate();
-        QR.refresh();
-        UI.showStatus(`تمت زيادة كمية ${product.name} في الفاتورة.`);
-        return;
-      }
-      const emptyManual = Invoice.state.items.find(it =>
-        !it.productId && !it.partNumber.trim() && !it.description.trim() && Number(it.unitPrice) === 0
-      );
-      const model = {
-        productId: product.id,
-        partNumber: product.partNumber,
-        description: product.name,
-        quantity: 1,
-        unitPrice: product.salePrice
-      };
-      if (emptyManual) {
-        Object.assign(emptyManual, model);
-        Invoice.renderItems();
-        Invoice.recalculate();
-      } else {
-        Invoice.addItem(model);
-      }
-      QR.refresh();
-      UI.showStatus(`تمت إضافة ${product.name} من المخزون.`);
-    },
-
-    editProduct(id) {
-      const product = Inventory.find(id);
-      if (!product) return;
-      const f = UI.els;
-      f.productId.value = product.id;
-      f.productName.value = product.name;
-      f.productPartNumber.value = product.partNumber;
-      f.productBarcode.value = product.barcode;
-      f.productBrand.value = product.brand;
-      f.productCostPrice.value = product.costPrice;
-      f.productSalePrice.value = product.salePrice;
-      f.productStock.value = product.stock;
-      f.productMinStock.value = product.minStock;
-      f.productVehicles.value = product.vehicles;
-      f.productShelf.value = product.shelf;
-      f.productNotes.value = product.notes;
-      f.productForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      f.productName.focus();
-    },
-
-    deleteProduct(id) {
-      const product = Inventory.find(id);
-      if (!product) return;
-      if (!window.confirm(`متأكد من حذف المنتج "${product.name}"؟ الفواتير القديمة ما راح تنحذف.`)) return;
-      Inventory.products = Inventory.products.filter(p => p.id !== id);
-      Inventory.save();
-      Invoice.renderItems();
-      UI.resetProductForm();
-      this.renderDashboard();
-      this.renderProductsTable();
-      this.renderProductPicker();
-      UI.showStatus(`تم حذف المنتج ${product.name}.`);
     },
 
     saveProduct(e) {
       e.preventDefault();
       const f = UI.els;
       const name = f.productName.value.trim();
-      const salePrice = Utils.nonNegative(f.productSalePrice.value, 0);
-      const stock = Utils.nonNegative(f.productStock.value, 0);
-      if (!name) {
-        window.alert('اكتب اسم المنتج.');
-        f.productName.focus();
-        return;
-      }
-
-      const part = f.productPartNumber.value.trim();
-      const barcode = f.productBarcode.value.trim();
-      const editingId = f.productId.value;
-      const duplicate = Inventory.products.find(p =>
-        p.id !== editingId && (
-          (part && p.partNumber && p.partNumber.toLowerCase() === part.toLowerCase()) ||
-          (barcode && p.barcode && p.barcode === barcode)
-        )
-      );
-      if (duplicate && !window.confirm(`يوجد منتج مشابه باسم "${duplicate.name}". هل تبي تحفظ المنتج رغم ذلك؟`)) return;
+      if (!name) return;
 
       const values = Inventory.normalizeProduct({
-        id: editingId || Utils.makeId('prd'),
+        id: f.productId.value || Utils.makeId('prd'),
         name,
-        partNumber: part,
-        barcode,
+        partNumber: f.productPartNumber.value,
+        barcode: f.productBarcode.value,
         brand: f.productBrand.value,
         vehicles: f.productVehicles.value,
         costPrice: f.productCostPrice.value,
-        salePrice,
-        stock,
+        salePrice: f.productSalePrice.value,
+        stock: f.productStock.value,
         minStock: f.productMinStock.value,
         shelf: f.productShelf.value,
         notes: f.productNotes.value
       });
 
-      const existingIndex = Inventory.products.findIndex(p => p.id === editingId);
-      if (existingIndex >= 0) {
-        const existing = Inventory.products[existingIndex];
-        values.createdAt = existing.createdAt;
-        values.updatedAt = new Date().toISOString();
-        Inventory.products[existingIndex] = values;
-        if (values.stock !== existing.stock) {
-          const diff = values.stock - existing.stock;
-          Inventory.recordMovement({
-            product: values,
-            type: diff > 0 ? 'restock' : 'adjustment',
-            quantity: diff,
-            beforeStock: existing.stock,
-            afterStock: values.stock,
-            note: 'تعديل يدوي من إدارة المنتجات'
-          }, false);
+      const idx = Inventory.products.findIndex((p) => p.id === values.id);
+      if (idx >= 0) {
+        const old = Inventory.products[idx];
+        Inventory.products[idx] = values;
+        if (values.stock !== old.stock) {
+          Inventory.recordMovement(
+            {
+              product: values,
+              type: values.stock > old.stock ? 'restock' : 'adjustment',
+              quantity: values.stock - old.stock,
+              beforeStock: old.stock,
+              afterStock: values.stock,
+              note: 'تعديل يدوي'
+            },
+            false
+          );
         }
-        UI.showStatus(`تم تحديث المنتج ${values.name}.`);
       } else {
         Inventory.products.unshift(values);
         if (values.stock > 0) {
-          Inventory.recordMovement({
-            product: values,
-            type: 'initial',
-            quantity: values.stock,
-            beforeStock: 0,
-            afterStock: values.stock,
-            note: 'رصيد افتتاحي'
-          }, false);
+          Inventory.recordMovement(
+            {
+              product: values,
+              type: 'initial',
+              quantity: values.stock,
+              beforeStock: 0,
+              afterStock: values.stock,
+              note: 'رصيد افتتاحي'
+            },
+            false
+          );
         }
-        UI.showStatus(`تمت إضافة المنتج ${values.name}.`);
       }
 
       Inventory.save();
       UI.resetProductForm();
-      Invoice.renderItems();
       this.renderDashboard();
       this.renderProductsTable();
       this.renderProductPicker();
     },
 
-    // --- لوحة التحكم ---
     renderDashboard() {
-      const stats = Inventory.getStats();
+      const s = Inventory.getStats();
       const f = UI.els;
       f.statProducts.textContent = Utils.formatQuantity(Inventory.products.length);
-      f.statUnits.textContent = Utils.formatQuantity(stats.units);
-      f.statLowStock.textContent = Utils.formatQuantity(stats.low);
-      f.statCostValue.textContent = Utils.formatMoney(stats.cost);
-      f.statSaleValue.textContent = Utils.formatMoney(stats.sale);
+      f.statUnits.textContent = Utils.formatQuantity(s.units);
+      f.statLowStock.textContent = Utils.formatQuantity(s.low);
+      f.statCostValue.textContent = Utils.formatMoney(s.cost);
+      f.statSaleValue.textContent = Utils.formatMoney(s.sale);
 
-      const lowProducts = Inventory.getLowProducts();
-      const preview = f.lowStockPreview;
-      if (!lowProducts.length) {
-        preview.innerHTML = Inventory.products.length
-          ? '<div class="stock-ok">المخزون سليم، ما فيه منتجات منخفضة حاليًا.</div>'
-          : '<div class="stock-empty">ابدأ بإضافة منتجاتك من زر إدارة المنتجات.</div>';
-        return;
-      }
-      preview.innerHTML = `
-        <div class="low-stock-title">تنبيه مخزون منخفض</div>
-        <div class="low-stock-chips">
-          ${lowProducts.map(p => `<button type="button" data-dashboard-product="${p.id}">${Utils.escapeHtml(p.name)} <b>${Utils.formatQuantity(p.stock)}</b></button>`).join('')}
-        </div>`;
-      preview.querySelectorAll('[data-dashboard-product]').forEach(btn => {
-        btn.addEventListener('click', () => {
-          this.openProducts();
-          this.editProduct(btn.dataset.dashboardProduct);
-        });
-      });
-    },
-
-    // --- حركات المخزون ---
-    openMovements() {
-      this.renderMovements();
-      UI.openModal(UI.els.movementsModal);
+      const low = Inventory.getLowProducts();
+      f.lowStockPreview.innerHTML = low.length
+        ? `<div class="low-stock-title">تنبيه مخزون منخفض</div><div class="low-stock-chips">${low
+            .map(
+              (p) =>
+                `<button type="button" data-low-product="${p.id}">${Utils.escapeHtml(p.name)} <b>${Utils.formatQuantity(p.stock)}</b></button>`
+            )
+            .join('')}</div>`
+        : '<div class="stock-ok">المخزون سليم.</div>';
     },
 
     renderMovements() {
-      const list = UI.els.movementsList;
-      if (!Inventory.movements.length) {
-        list.innerHTML = '<div class="history-empty">ما فيه حركات مخزون حتى الآن.</div>';
-        return;
-      }
-      const fragment = document.createDocumentFragment();
-      Inventory.movements.slice(0, 400).forEach(mov => {
-        const type = this.movementType(mov.type);
-        const qty = Number(mov.quantity) || 0;
-        const div = document.createElement('article');
-        div.className = 'movement-entry';
-        div.innerHTML = `
-          <div class="movement-icon ${type.className}">${type.icon}</div>
-          <div class="movement-main">
-            <div class="movement-top">
-              <h3>${Utils.escapeHtml(mov.productName || 'منتج')}</h3>
-              <time>${Utils.escapeHtml(Utils.formatDateTime(mov.createdAt))}</time>
-            </div>
-            <p>${Utils.escapeHtml(type.label)} ${mov.invoiceNumber ? `— فاتورة ${Utils.escapeHtml(mov.invoiceNumber)}` : ''}</p>
-            ${mov.note ? `<div class="movement-note">${Utils.escapeHtml(mov.note)}</div>` : ''}
-            <div class="movement-details">
-              <span>التغيير: <b class="${qty >= 0 ? 'positive' : 'negative'}">${qty >= 0 ? '+' : ''}${Utils.formatQuantity(qty)}</b></span>
-              <span>قبل: ${Utils.formatQuantity(mov.beforeStock)}</span>
-              <span>بعد: ${Utils.formatQuantity(mov.afterStock)}</span>
-            </div>
-          </div>
-        `;
-        fragment.appendChild(div);
-      });
-      list.innerHTML = '';
-      list.appendChild(fragment);
-    },
-
-    movementType(type) {
-      const map = {
-        sale: { label: 'بيع وخصم من المخزون', icon: '−', className: 'sale' },
-        restock: { label: 'إضافة كمية', icon: '+', className: 'restock' },
-        initial: { label: 'رصيد افتتاحي', icon: '+', className: 'initial' },
-        adjustment: { label: 'تسوية / تعديل مخزون', icon: '±', className: 'adjustment' }
-      };
-      return map[type] || map.adjustment;
-    },
-
-    // --- الفواتير المحفوظة وسجل التعديلات ---
-    openHistory() {
-      UI.els.historySearch.value = '';
-      this.renderHistory();
-      UI.openModal(UI.els.historyModal);
+      UI.els.movementsList.innerHTML = Inventory.movements.length
+        ? Inventory.movements
+            .slice(0, 300)
+            .map(
+              (m) => `
+                <article class="movement-entry">
+                  <div class="movement-icon ${m.type}">${m.quantity >= 0 ? '+' : '−'}</div>
+                  <div class="movement-main">
+                    <div class="movement-top">
+                      <h3>${Utils.escapeHtml(m.productName)}</h3>
+                      <time>${Utils.escapeHtml(Utils.formatDateTime(m.createdAt))}</time>
+                    </div>
+                    ${m.note ? `<div class="movement-note">${Utils.escapeHtml(m.note)}</div>` : ''}
+                    <div class="movement-details">
+                      <span>التغيير: <b>${m.quantity}</b></span>
+                      <span>قبل: ${m.beforeStock}</span>
+                      <span>بعد: ${m.afterStock}</span>
+                    </div>
+                  </div>
+                </article>
+              `
+            )
+            .join('')
+        : '<div class="history-empty">لا توجد حركات.</div>';
     },
 
     renderHistory() {
-      const allHistory = Storage.readHistory();
-      const list = UI.els.historyList;
-      const query = Utils.normalizeSearch(UI.els.historySearch.value);
+      const q = Utils.normalizeSearch(UI.els.historySearch.value);
+      const list = Storage.readHistory().filter(
+        (e) =>
+          !q ||
+          Utils.normalizeSearch([e.number, e.customerName, e.date].join(' ')).includes(q)
+      );
 
-      const filtered = query
-        ? allHistory.filter(entry =>
-            Utils.normalizeSearch([
-              entry.number,
-              entry.customerName,
-              entry.date,
-              entry.title,
-              entry.totals?.total
-            ].join(' ')).includes(query)
-          )
-        : allHistory;
-
-      if (!filtered.length) {
-        list.innerHTML = allHistory.length
-          ? '<div class="history-empty">لا توجد فواتير مطابقة للبحث.</div>'
-          : '<div class="history-empty">ما فيه فواتير محفوظة على هذا الجهاز حتى الآن.</div>';
-        return;
-      }
-
-      const fragment = document.createDocumentFragment();
-      filtered.forEach(entry => {
-        const revCount = Array.isArray(entry.revisionHistory) ? entry.revisionHistory.length : 0;
-        const isEdited = revCount > 0;
-        const isCurrentlyEditing = Invoice.state.editingInvoiceId === entry.invoiceId;
-
-        const div = document.createElement('article');
-        div.className = `history-entry ${isCurrentlyEditing ? 'active-editing' : ''}`;
-        div.innerHTML = `
-          <div class="history-entry-top">
-            <div class="history-entry-title-wrap">
-              <h3 dir="ltr">${Utils.escapeHtml(entry.number || 'فاتورة')}</h3>
-              <span class="history-status ${entry.inventoryCommitted ? 'committed' : 'draft'}">
-                ${entry.inventoryCommitted ? 'معتمدة مخزنيًا' : 'غير معتمدة مخزنيًا'}
-              </span>
-              ${isEdited ? `<span class="history-status edited">معدّلة (${revCount})</span>` : ''}
-            </div>
-            <time>تاريخ البيع: <b dir="ltr">${Utils.escapeHtml(Utils.formatDate(entry.date))}</b></time>
-          </div>
-          <div class="history-entry-details">
-            ${entry.customerName ? `<span>العميل: <b>${Utils.escapeHtml(entry.customerName)}</b></span>` : '<span>العميل: غير محدد</span>'}
-            <span>الإجمالي: <b>${Utils.formatMoney(entry.totals?.total || 0)}</b></span>
-            <span>${Array.isArray(entry.items) ? entry.items.length : 0} بند</span>
-            <span>تاريخ الإنشاء: ${Utils.escapeHtml(Utils.formatDateTime(entry.createdAt))}</span>
-            ${isEdited ? `<span>آخر تعديل: <b>${Utils.escapeHtml(Utils.formatDateTime(entry.updatedAt))}</b></span>` : ''}
-          </div>
-          <div class="history-entry-actions">
-            <button class="history-load" type="button" data-edit-invoice="${Utils.escapeHtml(entry.invoiceId)}">تعديل الفاتورة</button>
-            <button class="history-print" type="button" data-print-invoice="${Utils.escapeHtml(entry.invoiceId)}">طباعة</button>
-            <button class="history-pdf" type="button" data-pdf-invoice="${Utils.escapeHtml(entry.invoiceId)}">إنشاء PDF</button>
-            ${isEdited ? `<button class="history-revisions" type="button" data-revisions-invoice="${Utils.escapeHtml(entry.invoiceId)}">سجل التعديلات (${revCount})</button>` : ''}
-            <button class="history-delete" type="button" data-delete-invoice="${Utils.escapeHtml(entry.invoiceId)}">حذف</button>
-          </div>
-        `;
-        fragment.appendChild(div);
-      });
-      list.innerHTML = '';
-      list.appendChild(fragment);
+      UI.els.historyList.innerHTML = list.length
+        ? list
+            .map((e) => {
+              const revCount = e.revisionHistory?.length || 0;
+              return `
+                <article class="history-entry ${Invoice.state.editingInvoiceId === e.invoiceId ? 'active-editing' : ''}">
+                  <div class="history-entry-top">
+                    <div class="history-entry-title-wrap">
+                      <h3 dir="ltr">${Utils.escapeHtml(e.number)}</h3>
+                      <span class="history-status ${e.inventoryCommitted ? 'committed' : 'draft'}">${e.inventoryCommitted ? 'معتمدة' : 'مسودة'}</span>
+                      ${revCount ? `<span class="history-status edited">معدّلة (${revCount})</span>` : ''}
+                    </div>
+                    <time>البيع: ${Utils.escapeHtml(Utils.formatDate(e.date))}</time>
+                  </div>
+                  <div class="history-entry-details">
+                    <span>العميل: <b>${Utils.escapeHtml(e.customerName || 'غير محدد')}</b></span>
+                    <span>الإجمالي: <b>${Utils.formatMoney(e.totals?.total || 0)}</b></span>
+                    <span>آخر تعديل: ${Utils.escapeHtml(Utils.formatDateTime(e.updatedAt))}</span>
+                  </div>
+                  <div class="history-entry-actions">
+                    <button class="history-load" data-edit-invoice="${e.invoiceId}">تعديل</button>
+                    <button class="history-print" data-print-invoice="${e.invoiceId}">طباعة</button>
+                    <button class="history-pdf" data-pdf-invoice="${e.invoiceId}">PDF</button>
+                    ${revCount ? `<button class="history-revisions" data-revisions-invoice="${e.invoiceId}">السجل (${revCount})</button>` : ''}
+                    <button class="history-delete" data-delete-invoice="${e.invoiceId}">حذف</button>
+                  </div>
+                </article>
+              `;
+            })
+            .join('')
+        : '<div class="history-empty">لا توجد فواتير.</div>';
     },
 
     async handleHistoryListClick(e) {
-      const btn = e.target.closest('button[data-edit-invoice], button[data-print-invoice], button[data-pdf-invoice], button[data-revisions-invoice], button[data-delete-invoice]');
+      const btn = e.target.closest('button');
       if (!btn) return;
 
       if (btn.dataset.editInvoice) {
         Invoice.loadForEdit(btn.dataset.editInvoice);
-        return;
-      }
-
-      if (btn.dataset.printInvoice) {
-        const entry = Storage.readHistory().find(item => item.invoiceId === btn.dataset.printInvoice);
+      } else if (btn.dataset.printInvoice) {
+        const entry = Storage.readHistory().find((x) => x.invoiceId === btn.dataset.printInvoice);
         if (!entry) return;
-        const originalText = btn.textContent;
-        btn.disabled = true;
-        btn.textContent = 'جاري التجهيز...';
-        try {
-          // الطباعة من السجل لا تخصم المخزون مجددًا
-          await Print.renderPrint(entry);
-          UI.closeModal(UI.els.historyModal);
-          window.print();
-        } catch (err) {
-          console.error(err);
-          UI.showStatus('تعذر تجهيز الفاتورة للطباعة.', true);
-        } finally {
-          btn.disabled = false;
-          btn.textContent = originalText;
-        }
-        return;
-      }
-
-      if (btn.dataset.pdfInvoice) {
-        const entry = Storage.readHistory().find(item => item.invoiceId === btn.dataset.pdfInvoice);
+        await Print.renderPrint(entry);
+        UI.closeModal(UI.els.historyModal);
+        window.print();
+      } else if (btn.dataset.pdfInvoice) {
+        const entry = Storage.readHistory().find((x) => x.invoiceId === btn.dataset.pdfInvoice);
         if (!entry) return;
-        const originalText = btn.textContent;
-        btn.disabled = true;
-        btn.textContent = 'جاري الإنشاء...';
-        try {
-          // إنشاء PDF من السجل يعرض أحدث نسخة محفوظة دون خصم المخزون مجددًا
-          const blob = await Print.createPdfBlob(entry);
-          Utils.downloadBlob(blob, `${Utils.safeFileName(entry.number)}.pdf`);
-          UI.showStatus(`تم إنشاء PDF للفاتورة ${entry.number} دون خصم المخزون.`);
-        } catch (err) {
-          console.error(err);
-          UI.showStatus('تعذر إنشاء ملف PDF.', true);
-        } finally {
-          btn.disabled = false;
-          btn.textContent = originalText;
-        }
-        return;
-      }
-
-      if (btn.dataset.revisionsInvoice) {
-        this.openRevisions(btn.dataset.revisionsInvoice);
-        return;
-      }
-
-      if (btn.dataset.deleteInvoice) {
-        const id = btn.dataset.deleteInvoice;
-        if (!window.confirm('متأكد من حذف الفاتورة من المحفوظات؟ حذفها لا يعيد الكميات للمخزون.')) return;
-        const history = Storage.readHistory().filter(item => item.invoiceId !== id);
-        Storage.write(STORAGE_KEYS.history, history);
-        if (Invoice.state.editingInvoiceId === id) {
-          Invoice.exitEditMode(true);
-        }
+        Utils.downloadBlob(
+          await Print.createPdfBlob(entry),
+          `${Utils.safeFileName(entry.number)}.pdf`
+        );
+      } else if (btn.dataset.revisionsInvoice) {
+        const entry = Storage.readHistory().find(
+          (x) => x.invoiceId === btn.dataset.revisionsInvoice
+        );
+        if (!entry) return;
+        UI.els.revisionsSubtitle.textContent = `الفاتورة ${entry.number}`;
+        UI.els.revisionsList.innerHTML = (entry.revisionHistory || [])
+          .map(
+            (r) => `
+              <article class="revision-card">
+                <div class="revision-card-top">
+                  <strong>${Utils.escapeHtml(r.invoiceNumber)}</strong>
+                  <time>${Utils.escapeHtml(Utils.formatDateTime(r.editedAt))}</time>
+                </div>
+                <div class="revision-meta">
+                  <span>قبل: ${Utils.formatMoney(r.totalBefore)}</span>
+                  <span>بعد: ${Utils.formatMoney(r.totalAfter)}</span>
+                </div>
+                <ul class="revision-changes">
+                  ${(r.changes || []).map((c) => `<li>${Utils.escapeHtml(c)}</li>`).join('')}
+                </ul>
+              </article>
+            `
+          )
+          .join('');
+        UI.openModal(UI.els.revisionsModal);
+      } else if (btn.dataset.deleteInvoice && window.confirm('حذف الفاتورة من السجل؟')) {
+        Storage.write(
+          STORAGE_KEYS.history,
+          Storage.readHistory().filter((x) => x.invoiceId !== btn.dataset.deleteInvoice)
+        );
         this.renderHistory();
       }
     },
 
-    openRevisions(invoiceId) {
-      const entry = Storage.readHistory().find(item => item.invoiceId === invoiceId);
-      if (!entry) return;
-      UI.els.revisionsSubtitle.textContent = `الفاتورة رقم ${entry.number} — تاريخ الإنشاء: ${Utils.formatDateTime(entry.createdAt)}`;
-      const list = UI.els.revisionsList;
-      const revisions = Array.isArray(entry.revisionHistory) ? entry.revisionHistory : [];
-      if (!revisions.length) {
-        list.innerHTML = '<div class="history-empty">لا توجد تعديلات مسجلة على هذه الفاتورة.</div>';
-      } else {
-        const fragment = document.createDocumentFragment();
-        revisions.forEach((rev, idx) => {
-          const card = document.createElement('article');
-          card.className = 'revision-card';
-          const changesHtml = (Array.isArray(rev.changes) ? rev.changes : [])
-            .map(ch => `<li>${Utils.escapeHtml(ch)}</li>`)
-            .join('');
-          card.innerHTML = `
-            <div class="revision-card-top">
-              <strong>تعديل #${revisions.length - idx} — فاتورة ${Utils.escapeHtml(rev.invoiceNumber || entry.number)}</strong>
-              <time>${Utils.escapeHtml(Utils.formatDateTime(rev.editedAt))}</time>
-            </div>
-            <div class="revision-meta">
-              <span>تاريخ البيع: <b dir="ltr">${Utils.escapeHtml(Utils.formatDate(rev.saleDate))}</b></span>
-              <span>الإجمالي قبل: <b>${Utils.formatMoney(rev.totalBefore)}</b></span>
-              <span>الإجمالي بعد: <b>${Utils.formatMoney(rev.totalAfter)}</b></span>
-            </div>
-            <ul class="revision-changes">${changesHtml}</ul>
-          `;
-          fragment.appendChild(card);
-        });
-        list.innerHTML = '';
-        list.appendChild(fragment);
-      }
-      UI.openModal(UI.els.revisionsModal);
-    },
-
-    // --- حفظ / إلغاء تعديل فاتورة محفوظة ---
-    async saveEditedInvoice() {
-      if (!Invoice.isEditing()) return;
-      const data = Invoice.getInvoiceData();
-      const result = Invoice.persistInvoice(data, { commitIfDraft: false });
-      if (!result.ok) return;
-
-      await QR.refresh(result.record);
-      this.renderDashboard();
-      this.renderProductsTable();
-
-      const msg = result.record.inventoryCommitted
-        ? (result.movementsApplied > 0
-            ? `تم حفظ التعديلات على الفاتورة ${result.record.number} وتسوية فرق المخزون (${result.movementsApplied} حركة).`
-            : `تم حفظ التعديلات على الفاتورة ${result.record.number} دون تغيير في أرصدة المخزون.`)
-        : `تم حفظ التعديلات على الفاتورة ${result.record.number} (لا تزال غير معتمدة مخزنيًا).`;
-
-      UI.showStatus(msg);
-    },
-
-    cancelInvoiceEdit() {
-      if (!Invoice.isEditing()) return;
-      if (!window.confirm('إلغاء التعديل والعودة إلى فاتورة جديدة؟ لن يتم حفظ التغييرات غير المحفوظة.')) return;
-      Invoice.exitEditMode(true);
-      UI.showStatus('تم إلغاء وضع التعديل والعودة إلى فاتورة جديدة.');
-    },
-
-    // --- الإجراءات النهائية (PDF، واتساب، طباعة) ---
     async savePdf() {
-      const data = Invoice.getInvoiceData();
-      const result = Invoice.persistInvoice(data, { commitIfDraft: true });
-      if (!result.ok) return;
-
-      await QR.refresh(result.record);
-      const blob = await Print.createPdfBlob(result.record);
-      Utils.downloadBlob(blob, `${Utils.safeFileName(result.record.number)}.pdf`);
-
+      const res = Invoice.persistInvoice(Invoice.getInvoiceData(), { commitIfDraft: true });
+      if (!res.ok) return;
+      await QR.refresh(res.record);
+      Utils.downloadBlob(
+        await Print.createPdfBlob(res.record),
+        `${Utils.safeFileName(res.record.number)}.pdf`
+      );
       this.renderDashboard();
       this.renderProductsTable();
-
-      if (result.wasEdited) {
-        UI.showStatus(`تم حفظ التعديلات وتنزيل PDF للفاتورة ${result.record.number}.`);
-      } else if (result.newlyCommitted) {
-        UI.showStatus('تم حفظ PDF واعتماد الفاتورة وخصم الكميات من المخزون.');
-      } else {
-        UI.showStatus('تم حفظ PDF. الفاتورة محفوظة ومعتمدة دون خصم إضافي للمخزون.');
-      }
+      UI.showStatus('تم حفظ PDF وتحديث السجل.');
     },
 
     async sharePdf() {
-      const likelyDesktop = !window.matchMedia('(pointer: coarse)').matches;
-      const whatsappTab = likelyDesktop ? window.open('about:blank', '_blank') : null;
-
-      const data = Invoice.getInvoiceData();
-      const result = Invoice.persistInvoice(data, { commitIfDraft: true });
-      if (!result.ok) {
-        if (whatsappTab && !whatsappTab.closed) whatsappTab.close();
-        return;
-      }
-
-      await QR.refresh(result.record);
-      const blob = await Print.createPdfBlob(result.record);
-      const file = new File([blob], `${Utils.safeFileName(result.record.number)}.pdf`, { type: 'application/pdf' });
-      const message = WhatsApp.buildMessage(result.record);
-      const canShareFile = Boolean(navigator.share && navigator.canShare && navigator.canShare({ files: [file] }));
-
-      this.renderDashboard();
-      this.renderProductsTable();
-
-      if (canShareFile) {
-        if (whatsappTab && !whatsappTab.closed) whatsappTab.close();
+      const res = Invoice.persistInvoice(Invoice.getInvoiceData(), { commitIfDraft: true });
+      if (!res.ok) return;
+      await QR.refresh(res.record);
+      const blob = await Print.createPdfBlob(res.record);
+      const file = new File([blob], `${Utils.safeFileName(res.record.number)}.pdf`, {
+        type: 'application/pdf'
+      });
+      const msg = WhatsApp.buildMessage(res.record);
+      if (navigator.share && navigator.canShare?.({ files: [file] })) {
         try {
-          await navigator.share({
-            title: `${result.record.title} ${result.record.number}`,
-            text: message,
-            files: [file]
-          });
-          UI.showStatus(result.newlyCommitted
-            ? 'تم اعتماد البيع وفتح مشاركة الفاتورة. اختر واتساب ثم جهة الاتصال.'
-            : 'تم فتح مشاركة الفاتورة بدون خصم إضافي للمخزون.');
+          await navigator.share({ title: res.record.number, text: msg, files: [file] });
           return;
-        } catch (error) {
-          if (error?.name === 'AbortError') {
-            UI.showStatus('تم إلغاء المشاركة. الفاتورة بقيت محفوظة ومعتمدة.');
-            return;
-          }
-          console.warn('تعذرت مشاركة الملف مباشرة، سيتم فتح واتساب ويب.', error);
-        }
+        } catch (_) {}
       }
-
       Utils.downloadBlob(blob, file.name);
-      const whatsappUrl = WhatsApp.buildUrl(result.record.whatsappNumber, message);
-      if (whatsappTab && !whatsappTab.closed) {
-        whatsappTab.location.href = whatsappUrl;
-      } else {
-        window.open(whatsappUrl, '_blank', 'noopener');
-      }
-      UI.showStatus(result.newlyCommitted
-        ? 'تم اعتماد البيع وتنزيل PDF وفتح واتساب. أرفق ملف الفاتورة الذي تم تنزيله.'
-        : 'تم تنزيل PDF وفتح واتساب بدون خصم إضافي للمخزون. أرفق الملف في المحادثة.');
+      window.open(WhatsApp.buildUrl(res.record.whatsappNumber, msg), '_blank', 'noopener');
     },
 
     async printInvoice() {
-      const data = Invoice.getInvoiceData();
-      const result = Invoice.persistInvoice(data, { commitIfDraft: true });
-      if (!result.ok) return;
-
-      await QR.refresh(result.record);
-      await Print.renderPrint(result.record);
-
+      const res = Invoice.persistInvoice(Invoice.getInvoiceData(), { commitIfDraft: true });
+      if (!res.ok) return;
+      await QR.refresh(res.record);
+      await Print.renderPrint(res.record);
       this.renderDashboard();
       this.renderProductsTable();
-
-      UI.showStatus(result.newlyCommitted
-        ? 'تم اعتماد البيع وخصم المخزون وتجهيز الطباعة.'
-        : 'تم تحديث الفاتورة وتجهيز الطباعة بدون خصم إضافي للمخزون.');
       window.print();
     },
 
-    newInvoice() {
-      const promptText = Invoice.isEditing()
-        ? 'أنت حاليًا في وضع تعديل فاتورة محفوظة. هل تريد الخروج من التعديل وفتح فاتورة جديدة؟'
-        : 'فتح فاتورة جديدة؟ سيتم مسح البنود الحالية فقط.';
-      if (!window.confirm(promptText)) return;
-      Invoice.resetToFreshInvoice();
-      UI.showStatus('تم فتح فاتورة جديدة مع الاحتفاظ ببيانات المنشأة والمخزون.');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    },
-
-    // --- النسخ الاحتياطية ---
     exportBackup() {
       const backup = {
         schema: 'yousef-auto-parts-backup-v1',
@@ -2311,95 +2004,89 @@
         movements: Inventory.movements,
         history: Storage.readHistory()
       };
-      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json;charset=utf-8' });
-      Utils.downloadBlob(blob, `نسخة-احتياطية-قطع-الغيار-${Utils.todayIso()}.json`);
-      UI.showStatus('تم تنزيل نسخة احتياطية تشمل المنتجات والمخزون والفواتير وسجل التعديلات.');
+      Utils.downloadBlob(
+        new Blob([JSON.stringify(backup, null, 2)], {
+          type: 'application/json;charset=utf-8'
+        }),
+        `نسخة-احتياطية-${Utils.todayIso()}.json`
+      );
     },
 
     async importBackup(e) {
       const file = e.target.files?.[0];
       e.target.value = '';
       if (!file) return;
-      try {
-        const text = await file.text();
-        const backup = JSON.parse(text);
-        if (!backup || backup.schema !== 'yousef-auto-parts-backup-v1' || !Array.isArray(backup.products)) {
-          throw new Error('ملف غير صالح');
-        }
-        if (!window.confirm('استرجاع النسخة سيستبدل المنتجات والمخزون والفواتير الحالية. متأكد؟')) return;
-        const normalizedHistory = Array.isArray(backup.history)
-          ? backup.history.map((item, idx) => Storage.normalizeHistoryEntry(item, idx))
-          : [];
-        Storage.write(STORAGE_KEYS.settings, backup.settings || {});
-        Storage.write(STORAGE_KEYS.products, backup.products || []);
-        Storage.write(STORAGE_KEYS.movements, backup.movements || []);
-        Storage.write(STORAGE_KEYS.history, normalizedHistory);
-        window.alert('تم استرجاع النسخة بنجاح. سيتم تحديث الصفحة الآن.');
-        window.location.reload();
-      } catch (error) {
-        console.error(error);
-        UI.showStatus('تعذر استرجاع الملف. تأكد أنه نسخة احتياطية صادرة من نفس الموقع.', true);
-      }
-    },
-
-    // --- تصدير CSV ---
-    exportProductsCsv() {
-      if (!Inventory.products.length) {
-        window.alert('ما فيه منتجات لتصديرها.');
+      const backup = JSON.parse(await file.text());
+      if (backup?.schema !== 'yousef-auto-parts-backup-v1' || !Array.isArray(backup.products)) {
+        UI.showStatus('ملف النسخة الاحتياطية غير صالح.', true);
         return;
       }
-      const rows = [
-        ['اسم المنتج', 'رقم القطعة', 'الباركود', 'الشركة', 'السيارات المتوافقة', 'سعر الشراء', 'سعر البيع', 'الكمية', 'حد التنبيه', 'الرف', 'ملاحظات'],
-        ...Inventory.products.map(p => [
-          p.name, p.partNumber, p.barcode, p.brand, p.vehicles,
-          p.costPrice, p.salePrice, p.stock, p.minStock, p.shelf, p.notes
-        ])
-      ];
-      const csv = '\uFEFF' + rows.map(row => row.map(cell => `"${String(cell ?? '').replaceAll('"', '""')}"`).join(',')).join('\r\n');
-      Utils.downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `منتجات-المخزون-${Utils.todayIso()}.csv`);
+      if (!window.confirm('استرجاع النسخة؟')) return;
+      Storage.write(STORAGE_KEYS.settings, backup.settings || {});
+      Storage.write(STORAGE_KEYS.products, backup.products);
+      Storage.write(STORAGE_KEYS.movements, backup.movements || []);
+      Storage.write(
+        STORAGE_KEYS.history,
+        (backup.history || []).map((x, i) => Storage.normalizeHistoryEntry(x, i))
+      );
+      window.location.reload();
     },
 
-    // --- تشغيل إجراء مع تعطيل الأزرار مؤقتًا ---
-    async runAction(button, action) {
-      const btns = [
-        UI.els.savePdfBtn, UI.els.sharePdfBtn, UI.els.printBtn,
-        UI.els.newInvoiceBtn, UI.els.saveEditsBtn, UI.els.saveEditBannerBtn
-      ].filter(Boolean);
-      btns.forEach(b => { b.disabled = true; });
-      const originalText = button.textContent;
-      button.textContent = 'جاري التجهيز...';
-      UI.showStatus('');
+    exportProductsCsv() {
+      const rows = [
+        ['الاسم', 'رقم القطعة', 'الباركود', 'سعر الشراء', 'سعر البيع', 'الكمية'],
+        ...Inventory.products.map((p) => [
+          p.name,
+          p.partNumber,
+          p.barcode,
+          p.costPrice,
+          p.salePrice,
+          p.stock
+        ])
+      ];
+      Utils.downloadBlob(
+        new Blob(
+          [
+            '\uFEFF' +
+              rows
+                .map((r) =>
+                  r.map((c) => `"${String(c ?? '').replaceAll('"', '""')}"`).join(',')
+                )
+                .join('\r\n')
+          ],
+          { type: 'text/csv;charset=utf-8' }
+        ),
+        `منتجات-${Utils.todayIso()}.csv`
+      );
+    },
+
+    async runAction(btn, fn) {
+      btn.disabled = true;
+      const old = btn.textContent;
+      btn.textContent = 'جاري التجهيز...';
       try {
-        await action();
-      } catch (error) {
-        if (error?.name !== 'AbortError') {
-          console.error(error);
-          UI.showStatus('صار خطأ أثناء تجهيز الفاتورة. جرّب مرة ثانية.', true);
-        }
+        await fn();
       } finally {
-        button.textContent = originalText;
-        btns.forEach(b => { b.disabled = false; });
+        btn.textContent = old;
+        btn.disabled = false;
       }
     },
 
-    // --- تطبيق تنسيق الأرقام على الحقول ---
     applyLatinInputs() {
-      const selector = 'input[type="number"], input[type="date"], input[type="time"], input[inputmode="numeric"], input[inputmode="decimal"], input[inputmode="tel"], .latin-digits';
-      document.querySelectorAll(selector).forEach(el => {
-        el.lang = el.type === 'date' || el.type === 'time' ? 'en-GB' : 'en-US';
-        el.dir = 'ltr';
-        el.classList.add('latin-digits');
-        el.addEventListener('input', () => {
-          const converted = Utils.toLatinDigits(el.value);
-          if (converted !== el.value) el.value = converted;
+      document
+        .querySelectorAll(
+          'input[type="number"], input[type="date"], input[type="time"], input[inputmode="numeric"], input[inputmode="tel"], .latin-digits'
+        )
+        .forEach((el) => {
+          el.dir = 'ltr';
+          el.classList.add('latin-digits');
+          el.addEventListener('input', () => {
+            const c = Utils.toLatinDigits(el.value);
+            if (c !== el.value) el.value = c;
+          });
         });
-      });
     }
   };
 
-  // ============================================================
-  //  بدء التطبيق عند تحميل الصفحة
-  // ============================================================
   document.addEventListener('DOMContentLoaded', () => App.init());
-
 })();
