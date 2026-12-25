@@ -7,13 +7,9 @@
   <meta name="description" content="نظام فواتير ومخزون مؤسسة يوسف عيد المطيري لقطع غيار السيارات">
   <title>الفواتير والمخزون | مؤسسة يوسف عيد المطيري</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <!-- أنماط الموقع -->
   <link rel="stylesheet" href="assets/css/style.css">
 </head>
 <body>
-  <!-- ============================================================
-       الرأس
-       ============================================================ -->
   <header class="site-header no-print">
     <div class="header-inner">
       <div class="brand-mark" aria-hidden="true">🚘</div>
@@ -28,19 +24,14 @@
     </div>
   </header>
 
-  <!-- ============================================================
-       المحتوى الرئيسي
-       ============================================================ -->
   <main class="page-shell no-print">
 
-    <!-- إشعار عام -->
     <section class="notice-card">
       <strong>يعمل بدون سيرفر:</strong>
       المنتجات والمخزون والفواتير محفوظة بشكل دائم داخل متصفح هذا الجهاز.
-      استخدم النسخة الاحتياطية بشكل دوري لحماية بياناتك.
+      توقيع المرحلة الثانية (ECDSA / Fatoora) يتطلب خادمًا آمنًا ولا يُنفذ في المتصفح.
     </section>
 
-    <!-- شريط تنبيه وضع تعديل فاتورة قديمة -->
     <section class="edit-mode-banner" id="editModeBanner" hidden aria-live="polite">
       <div class="edit-mode-copy">
         <span class="edit-mode-badge">وضع تعديل فاتورة محفوظة</span>
@@ -53,7 +44,6 @@
       </div>
     </section>
 
-    <!-- لوحة تحكم المخزون -->
     <section class="panel inventory-dashboard">
       <div class="section-heading section-heading-actions">
         <div class="heading-main">
@@ -85,7 +75,6 @@
       <div id="lowStockPreview" class="low-stock-preview"></div>
     </section>
 
-    <!-- بيانات المنشأة -->
     <section class="panel">
       <div class="section-heading">
         <span class="step">1</span>
@@ -112,9 +101,9 @@
 
       <div class="form-grid form-grid-2 top-gap">
         <label class="field">
-          <span>الرقم الضريبي <small>(اختياري)</small></span>
+          <span>الرقم الضريبي <small>(اختياري - 15 رقمًا)</small></span>
           <input id="sellerVatNumber" inputmode="numeric" maxlength="15" autocomplete="off" placeholder="أدخل الرقم الضريبي إن وجد">
-          <small class="hint">يُعرض في بيانات الفاتورة عند إدخاله ولا يُشترط لإنشاء رمز QR الداخلي.</small>
+          <small class="hint">عند إدخال 15 رقمًا يُولّد TLV للمرحلة الأولى (5 وسوم). بدونها يُولّد QR داخلي.</small>
         </label>
         <label class="field">
           <span>صورة أو شعار المحل <small>(اختياري)</small></span>
@@ -128,7 +117,6 @@
       </div>
     </section>
 
-    <!-- معلومات الفاتورة -->
     <section class="panel">
       <div class="section-heading">
         <span class="step">2</span>
@@ -186,7 +174,6 @@
       </div>
     </section>
 
-    <!-- بنود الفاتورة -->
     <section class="panel">
       <div class="section-heading section-heading-actions">
         <div class="heading-main">
@@ -239,12 +226,11 @@
       </label>
     </section>
 
-    <!-- لوحة الإجراءات النهائية -->
     <section class="panel action-panel">
       <div class="qr-preview">
-        <canvas id="qrCanvas" width="160" height="160" aria-label="رمز QR داخلي لتعريف الفاتورة"></canvas>
+        <canvas id="qrCanvas" width="160" height="160" aria-label="رمز QR للفاتورة"></canvas>
         <p id="qrHint">رمز QR داخلي لتعريف الفاتورة.</p>
-        <small class="qr-disclaimer">رمز QR داخلي لتعريف الفاتورة وقراءة بياناتها (غير ضريبي).</small>
+        <small class="qr-disclaimer" id="qrDisclaimer">تنبيه: التوقيع الرقمي والربط الرسمي (Phase 2) يتطلبان خادمًا آمنًا؛ المتصفح لا يولّد ختمًا معتمدًا من الهيئة.</small>
       </div>
       <div class="action-content">
         <label class="field whatsapp-recipient-field">
@@ -268,17 +254,10 @@
 
   </main>
 
-  <!-- ============================================================
-       التذييل
-       ============================================================ -->
   <footer class="site-footer no-print">
     <strong>مؤسسة يوسف عيد المطيري لقطع غيار السيارات</strong>
     <span>السجل التجاري: 7054534024</span>
   </footer>
-
-  <!-- ============================================================
-       المودالات
-       ============================================================ -->
 
   <!-- مودال إدارة المنتجات -->
   <div class="modal no-print" id="productsModal" aria-hidden="true">
@@ -396,19 +375,11 @@
     </section>
   </div>
 
-  <!-- حاوية الطباعة (مخفية) -->
   <div id="invoicePrintContainer" class="invoice-print-container" aria-hidden="true"></div>
 
-  <!-- ============================================================
-       المكتبات الخارجية
-       ============================================================ -->
   <script src="assets/vendor/qrcode.min.js"></script>
   <script src="assets/vendor/html2canvas.min.js"></script>
   <script src="assets/vendor/jspdf.umd.min.js"></script>
-
-  <!-- ============================================================
-       كود التطبيق الرئيسي
-       ============================================================ -->
   <script src="assets/js/app.js"></script>
 </body>
 </html>
