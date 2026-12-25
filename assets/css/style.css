@@ -7,6 +7,7 @@
   --gold: #d9a441;
   --green: #1f8a52;
   --red: #b42318;
+  --amber: #b54708;
   --ink: #17212b;
   --muted: #667085;
   --line: #dfe5ec;
@@ -120,6 +121,54 @@ button {
   padding: 14px 16px;
   margin-bottom: 18px;
 }
+
+/* شريط وضع التعديل */
+.edit-mode-banner {
+  position: sticky;
+  top: 10px;
+  z-index: 40;
+  background: #fff7ed;
+  border: 2px solid #f59e0b;
+  border-radius: 14px;
+  padding: 14px 16px;
+  margin-bottom: 18px;
+  box-shadow: 0 12px 28px rgba(181, 71, 8, 0.14);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.edit-mode-copy {
+  flex: 1 1 360px;
+}
+.edit-mode-badge {
+  display: inline-block;
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 12px;
+  font-weight: 800;
+  margin-bottom: 4px;
+}
+.edit-mode-copy strong {
+  display: block;
+  color: #78350f;
+  font-size: 16px;
+}
+.edit-mode-copy p {
+  margin: 2px 0 0;
+  color: #92400e;
+  font-size: 13px;
+}
+.edit-mode-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .panel {
   background: var(--white);
   border: 1px solid rgba(18, 58, 99, 0.08);
@@ -127,6 +176,9 @@ button {
   box-shadow: var(--shadow);
   padding: clamp(18px, 3vw, 28px);
   margin-bottom: 20px;
+}
+.panel.is-editing {
+  border-color: #f59e0b;
 }
 
 /* ============================================================
@@ -213,6 +265,26 @@ button {
 }
 .compact-field {
   width: 170px;
+}
+
+.invoice-mode-pill {
+  border: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--navy-dark);
+  border-radius: 10px;
+  padding: 11px 12px;
+  font-weight: 700;
+  font-size: 14px;
+}
+.invoice-mode-pill.editing {
+  background: #fff7ed;
+  border-color: #f59e0b;
+  color: #92400e;
+}
+.invoice-mode-pill.committed {
+  background: #ecf8f1;
+  border-color: #b8e2ca;
+  color: #176b41;
 }
 
 input,
@@ -483,7 +555,7 @@ input[inputmode="tel"] {
    ============================================================ */
 .action-panel {
   display: grid;
-  grid-template-columns: 190px 1fr;
+  grid-template-columns: 210px 1fr;
   gap: 24px;
   align-items: center;
 }
@@ -500,8 +572,15 @@ input[inputmode="tel"] {
   background: white;
 }
 .qr-preview p {
-  margin: 6px 0 0;
+  margin: 6px 0 2px;
   font-size: 12px;
+  font-weight: 700;
+  color: var(--navy-dark);
+}
+.qr-disclaimer {
+  display: block;
+  font-size: 11px;
+  line-height: 1.4;
   color: var(--muted);
 }
 .action-content {
@@ -525,6 +604,7 @@ input[inputmode="tel"] {
   margin: 0;
   text-align: center;
   color: var(--muted);
+  font-weight: 600;
 }
 
 /* ============================================================
@@ -554,6 +634,14 @@ input[inputmode="tel"] {
 .btn-primary:hover:not(:disabled) {
   background: var(--navy-dark);
   box-shadow: 0 8px 20px rgba(18, 58, 99, 0.3);
+}
+.btn-warning {
+  background: #d97706;
+  color: white;
+  box-shadow: 0 6px 16px rgba(217, 119, 6, 0.24);
+}
+.btn-warning:hover:not(:disabled) {
+  background: #b45309;
 }
 .btn-secondary {
   background: #eaf0f6;
@@ -788,11 +876,17 @@ input[inputmode="tel"] {
 }
 
 /* ============================================================
-   قائمة الفواتير المحفوظة والحركات
+   قائمة الفواتير المحفوظة والحركات وسجل التعديلات
    ============================================================ */
+.history-search-field {
+  margin-bottom: 14px;
+}
 .history-list {
   padding: 16px;
   overflow-y: auto;
+}
+.history-list-inner {
+  padding: 0;
 }
 .history-empty {
   text-align: center;
@@ -804,14 +898,26 @@ input[inputmode="tel"] {
   border-radius: 12px;
   padding: 14px;
   margin-bottom: 10px;
+  background: #fff;
 }
 .history-entry:last-child {
   margin-bottom: 0;
 }
+.history-entry.active-editing {
+  border: 2px solid #f59e0b;
+  background: #fffdf8;
+}
 .history-entry-top {
   display: flex;
   justify-content: space-between;
+  align-items: center;
   gap: 10px;
+  flex-wrap: wrap;
+}
+.history-entry-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   flex-wrap: wrap;
 }
 .history-entry h3 {
@@ -825,7 +931,7 @@ input[inputmode="tel"] {
 }
 .history-entry-details {
   display: flex;
-  gap: 16px;
+  gap: 10px 16px;
   flex-wrap: wrap;
   margin: 8px 0 10px;
   color: #4d5b69;
@@ -839,9 +945,10 @@ input[inputmode="tel"] {
 .history-entry-actions button {
   border: 0;
   border-radius: 8px;
-  padding: 7px 10px;
+  padding: 7px 11px;
   cursor: pointer;
   font-weight: 700;
+  font-size: 12px;
   transition: background 0.2s;
 }
 .history-load {
@@ -851,6 +958,27 @@ input[inputmode="tel"] {
 .history-load:hover {
   background: #dce4ed;
 }
+.history-print {
+  background: #f3f4f6;
+  color: #1f2937;
+}
+.history-print:hover {
+  background: #e5e7eb;
+}
+.history-pdf {
+  background: #e8f3ff;
+  color: #0b4f8a;
+}
+.history-pdf:hover {
+  background: #d5e9ff;
+}
+.history-revisions {
+  background: #fef3c7;
+  color: #92400e;
+}
+.history-revisions:hover {
+  background: #fde68a;
+}
 .history-delete {
   background: #fee4e2;
   color: var(--red);
@@ -859,9 +987,10 @@ input[inputmode="tel"] {
   background: #fccbc8;
 }
 .history-status {
-  padding: 3px 8px;
+  padding: 3px 9px;
   border-radius: 999px;
   font-weight: 700;
+  font-size: 12px;
 }
 .history-status.committed {
   background: #e8f7ef;
@@ -870,6 +999,50 @@ input[inputmode="tel"] {
 .history-status.draft {
   background: #fff4dd;
   color: #8a5c00;
+}
+.history-status.edited {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.revision-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+  margin-bottom: 10px;
+  background: #fafbfd;
+}
+.revision-card-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.revision-card-top strong {
+  color: var(--navy-dark);
+  font-size: 14px;
+}
+.revision-card-top time {
+  color: var(--muted);
+  font-size: 12px;
+}
+.revision-meta {
+  display: flex;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: #374151;
+  margin-bottom: 8px;
+}
+.revision-changes {
+  margin: 0;
+  padding-inline-start: 18px;
+  font-size: 13px;
+  color: #1f2937;
+}
+.revision-changes li {
+  margin-bottom: 4px;
 }
 
 /* ============================================================
@@ -1072,6 +1245,14 @@ input[inputmode="tel"] {
   color: var(--muted);
   font-size: 12px;
 }
+.movement-note {
+  margin: 0 0 6px;
+  color: #374151;
+  font-size: 12px;
+  background: #f8fafc;
+  border-radius: 6px;
+  padding: 4px 8px;
+}
 .movement-details {
   display: flex;
   gap: 12px;
@@ -1107,7 +1288,7 @@ input[inputmode="tel"] {
 }
 .print-header {
   display: grid;
-  grid-template-columns: 105px 1fr 105px;
+  grid-template-columns: 105px 1fr 125px;
   align-items: start;
   gap: 12px;
   border-bottom: 3px solid var(--navy);
@@ -1174,7 +1355,7 @@ input[inputmode="tel"] {
 }
 .print-bottom {
   display: grid;
-  grid-template-columns: 1fr 150px;
+  grid-template-columns: 1fr 165px;
   gap: 18px;
   margin-top: 15px;
   align-items: start;
@@ -1203,6 +1384,16 @@ input[inputmode="tel"] {
 .print-qr canvas {
   width: 130px !important;
   height: 130px !important;
+}
+.print-qr-label {
+  font-size: 10px;
+  font-weight: 700;
+  color: #1f2937;
+  margin-top: 2px;
+}
+.print-qr-sub {
+  font-size: 9px;
+  color: #667085;
 }
 .print-terms {
   margin-top: 15px;
@@ -1246,9 +1437,10 @@ input[inputmode="tel"] {
   }
   .qr-preview {
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 14px;
+    gap: 4px;
   }
   .qr-preview canvas {
     width: 130px;
@@ -1281,12 +1473,14 @@ input[inputmode="tel"] {
     grid-column: 1 / -1;
   }
   .dashboard-actions,
-  .inline-actions {
+  .inline-actions,
+  .edit-mode-actions {
     width: 100%;
   }
   .dashboard-actions .btn,
   .dashboard-actions .file-button,
-  .inline-actions .btn {
+  .inline-actions .btn,
+  .edit-mode-actions .btn {
     flex: 1 1 100%;
   }
   .form-grid-4 {
@@ -1359,9 +1553,6 @@ input[inputmode="tel"] {
   }
   .action-buttons {
     grid-template-columns: 1fr;
-  }
-  .qr-preview {
-    flex-direction: column;
   }
 }
 
