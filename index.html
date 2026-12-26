@@ -29,7 +29,6 @@
     <section class="notice-card">
       <strong>يعمل بدون سيرفر:</strong>
       المنتجات والمخزون والفواتير محفوظة بشكل دائم داخل متصفح هذا الجهاز.
-      رمز QR يُولّد كنص مبيعات بسيط (غير ضريبي). عند التسجيل في ضريبة القيمة المضافة، أدخل رقمًا ضريبيًا 15 رقمًا وسيتحول QR تلقائيًا إلى ZATCA Phase 1.
     </section>
 
     <section class="edit-mode-banner" id="editModeBanner" hidden aria-live="polite">
@@ -103,7 +102,7 @@
         <label class="field">
           <span>الرقم الضريبي <small>(اختياري - 15 رقمًا — إن كنت مسجلًا في ضريبة القيمة المضافة)</small></span>
           <input id="sellerVatNumber" inputmode="numeric" maxlength="15" autocomplete="off" placeholder="اتركه فارغًا إذا لم تكن مسجلًا ضريبيًا">
-          <small class="hint">إذا أدخلت 15 رقمًا، يتحول QR تلقائيًا إلى ZATCA Phase 1. إذا تركته فارغًا، يظهر QR نصي بسيط.</small>
+          <small class="hint">عند إدخال 15 رقمًا تظهر حقول الضريبة تلقائيًا في الفاتورة.</small>
         </label>
         <label class="field">
           <span>صورة أو شعار المحل <small>(اختياري)</small></span>
@@ -149,7 +148,7 @@
         <label class="field">
           <span>اسم العميل <small>(اختياري)</small></span>
           <input id="customerName" maxlength="120" autocomplete="off" placeholder="أدخل اسم العميل أو اتركه فارغًا">
-          <small class="hint">يظهر في المعاينة والطباعة وملف PDF عند إدخاله، ولا يُدرج داخل رمز QR.</small>
+          <small class="hint">يظهر في الفاتورة والطباعة عند إدخاله.</small>
         </label>
         <div class="field">
           <span>حالة الفاتورة في السجل</span>
@@ -158,7 +157,6 @@
         </div>
       </div>
 
-      <!-- ✅ حقول الضريبة — تظهر فقط عند taxRate > 0 -->
       <div class="tax-row top-gap" data-tax-ui="1">
         <label class="switch-field">
           <input id="taxIncluded" type="checkbox">
@@ -221,19 +219,13 @@
         </div>
       </div>
 
-      <!-- ✅ حقل السياسة — تم رفع maxlength إلى 1500 و rows إلى 4 ليتسع للسياسة كاملة -->
       <label class="field top-gap">
-        <span>سياسة الاستبدال والاسترجاع <small>(تظهر تلقائيًا في كل فاتورة جديدة — قابلة للتعديل)</small></span>
+        <span>سياسة الاستبدال والاسترجاع <small>(تظهر تلقائيًا في الفوتر — قابلة للتعديل)</small></span>
         <textarea id="invoiceTerms" rows="4" maxlength="1500" placeholder="سياسة الاستبدال والاسترجاع..."></textarea>
       </label>
     </section>
 
     <section class="panel action-panel">
-      <div class="qr-preview">
-        <canvas id="qrCanvas" width="160" height="160" aria-label="رمز QR للفاتورة"></canvas>
-        <p id="qrHint">رمز QR للفاتورة.</p>
-        <small class="qr-disclaimer" id="qrDisclaimer">عند وجود رقم ضريبي 15 رقمًا يُولّد QR بصيغة ZATCA Phase 1. بدون رقم ضريبي يُولّد QR نصي بسيط. التوقيع الرقمي للربط (Phase 2) يتطلب خادمًا آمنًا.</small>
-      </div>
       <div class="action-content">
         <label class="field whatsapp-recipient-field">
           <span>رقم واتساب المستلم <small>(اختياري)</small></span>
@@ -379,7 +371,6 @@
 
   <div id="invoicePrintContainer" class="invoice-print-container" aria-hidden="true"></div>
 
-  <script src="assets/vendor/qrcode.min.js"></script>
   <script src="assets/vendor/html2canvas.min.js"></script>
   <script src="assets/vendor/jspdf.umd.min.js"></script>
   <script src="assets/js/app.js"></script>
