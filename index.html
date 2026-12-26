@@ -1,3 +1,4 @@
+
 <!doctype html>
 <html lang="ar" dir="rtl">
 <head>
@@ -110,6 +111,7 @@
           <small class="hint" id="logoStatus">تظهر الصورة في بيانات المحل والفاتورة. PNG أو JPG أو WebP، بحد أقصى 2 ميجابايت.</small>
         </label>
       </div>
+
       <div class="logo-preview-wrap" id="logoPreviewWrap" hidden>
         <img id="logoPreview" alt="معاينة شعار المنشأة">
         <button class="text-button danger" id="removeLogoBtn" type="button">حذف الشعار</button>
@@ -144,18 +146,41 @@
         </label>
       </div>
 
-      <div class="form-grid form-grid-2 top-gap">
+      <!-- بيانات العميل والدفع وحالة الفاتورة -->
+      <div class="form-grid form-grid-3 top-gap">
         <label class="field">
           <span>اسم العميل <small>(اختياري)</small></span>
           <input id="customerName" maxlength="120" autocomplete="off" placeholder="أدخل اسم العميل أو اتركه فارغًا">
           <small class="hint">يظهر في الفاتورة والطباعة عند إدخاله.</small>
         </label>
+
+        <label class="field">
+          <span>طريقة الدفع</span>
+          <select id="paymentMethod">
+            <option value="">— بدون تحديد —</option>
+            <option value="cash">نقدي</option>
+            <option value="transfer">تحويل بنكي</option>
+            <option value="card">شبكة / بطاقة</option>
+          </select>
+          <small class="hint">تظهر في الفاتورة المطبوعة و PDF.</small>
+        </label>
+
         <div class="field">
           <span>حالة الفاتورة في السجل</span>
-          <div class="invoice-mode-pill" id="invoiceModeStatus">فاتورة جديدة (غير محفوظة في السجل بعد)</div>
-          <small class="hint" id="invoiceTimestampsHint">تاريخ الإنشاء وآخر تعديل يُسجلان تلقائيًا بشكل مستقل عن تاريخ البيع.</small>
+          <div class="invoice-mode-pill" id="invoiceModeStatus">
+            فاتورة جديدة (غير محفوظة في السجل بعد)
+          </div>
+          <small class="hint" id="invoiceTimestampsHint">
+            تاريخ الإنشاء وآخر تعديل يُسجلان تلقائيًا بشكل مستقل عن تاريخ البيع.
+          </small>
         </div>
       </div>
+
+      <!-- الملاحظات الإضافية -->
+      <label class="field top-gap">
+        <span>ملاحظات إضافية <small>(اختياري — تظهر في الفاتورة المطبوعة للطلبات الخاصة)</small></span>
+        <textarea id="invoiceNotes" rows="2" maxlength="500" placeholder="مثال: الطلب خاص — لا يُستبدل. العميل يستلم القطعة غدًا..."></textarea>
+      </label>
 
       <div class="tax-row top-gap" data-tax-ui="1">
         <label class="switch-field">
@@ -219,6 +244,7 @@
         </div>
       </div>
 
+      <!-- سياسة الاستبدال والاسترجاع في نهاية بنود الفاتورة -->
       <label class="field top-gap">
         <span>سياسة الاستبدال والاسترجاع <small>(تظهر تلقائيًا في الفوتر — قابلة للتعديل)</small></span>
         <textarea id="invoiceTerms" rows="4" maxlength="1500" placeholder="سياسة الاستبدال والاسترجاع..."></textarea>
@@ -232,10 +258,12 @@
           <input id="whatsappNumber" class="latin-digits" lang="en-US" dir="ltr" inputmode="tel" autocomplete="tel" maxlength="18" placeholder="مثال: 9665XXXXXXXX">
           <small class="hint">اتركه فارغًا لاختيار جهة الاتصال من واتساب.</small>
         </label>
+
         <div class="action-buttons" id="editActionButtons" hidden>
           <button class="btn btn-warning" id="saveEditsBtn" type="button">حفظ التعديلات</button>
           <button class="btn btn-outline" id="cancelEditBtn" type="button">إلغاء التعديل</button>
         </div>
+
         <div class="action-buttons">
           <button class="btn btn-primary" id="savePdfBtn" type="button">حفظ PDF واعتماد البيع</button>
           <button class="btn btn-whatsapp" id="sharePdfBtn" type="button">إرسال الفاتورة واتساب واعتماد البيع</button>
