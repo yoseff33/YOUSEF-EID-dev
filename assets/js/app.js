@@ -1,12 +1,10 @@
 /**
  * ============================================================
  *  نظام فواتير ومخزون - مؤسسة يوسف عيد المطيري
- *  الإصدار V3.2
- *  - QR ZATCA Phase 1 (TLV) عند وجود رقم ضريبي
- *  - QR نصي عربي بسيط عند عدم التسجيل الضريبي
- *  - إخفاء حقول الضريبة تلقائيًا عند taxRate = 0
- *  - تعديل حر للفواتير المحفوظة في أي وقت
- *  - سياسة استبدال واسترجاع افتراضية لكل فاتورة جديدة
+ *  الإصدار V4.0
+ *  - بدون QR/باركود
+ *  - سياسة استبدال واسترجاع في الفوتر
+ *  - تصميم فاتورة احترافي
  * ============================================================
  */
 
@@ -23,7 +21,6 @@
     address: 'C2MH+P5، الصناعية، حفر الباطن 39925'
   });
 
-  // ✅ سياسة الاستبدال والاسترجاع (الافتراضية لكل فاتورة جديدة)
   const DEFAULT_TERMS = `سياسة الاستبدال والاسترجاع:
 • يحق للعميل استبدال أو استرجاع القطعة خلال (3) أيام من تاريخ الشراء، بشرط إحضار أصل الفاتورة.
 • يشترط أن تكون القطعة بحالتها الأصلية السليمة (جديدة وغير مستخدمة أو مركبة)، وبكامل ملحقاتها وتغليفها الأصلي (الكرتون/الغلاف) دون تلف أو اتساخ أو آثار زيوت وشحوم.
@@ -127,9 +124,7 @@
           }
           return norm;
         });
-        if (migrated) {
-          this.write(STORAGE_KEYS.history, normalized);
-        }
+        if (migrated) this.write(STORAGE_KEYS.history, normalized);
         return normalized;
       }
       const old = this.read('yousefAutoPartsInvoiceHistoryV1', []);
@@ -324,8 +319,6 @@
         taxAmount: document.getElementById('taxAmount'),
         totalAmount: document.getElementById('totalAmount'),
         invoiceTerms: document.getElementById('invoiceTerms'),
-        qrCanvas: document.getElementById('qrCanvas'),
-        qrHint: document.getElementById('qrHint'),
 
         editActionButtons: document.getElementById('editActionButtons'),
         saveEditsBtn: document.getElementById('saveEditsBtn'),
@@ -528,248 +521,12 @@
   };
 
   // ============================================================
-  //  QR متوافق مع ZATCA Phase 1
-  // ============================================================
-
-  const ZatcaQR = {
-    MAX_FIELD_LENGTH: 255,
-
-    buildPhase1(data) {
-      const encoder = new TextEncoder();
-      const chunks = [];
-
-      const appendField = (tag, value) => {
-        const valueStr = String(value ?? '');
-        const valueBytes = encoder.encode(valueStr);
-        if (valueBytes.length === 0) {
-          throw new Error(`حقل TLV رقم ${tag} فارغ — بيانات إلزامية`);
-        }
-        if (valueBytes.length > this.MAX_FIELD_LENGTH) {
-          throw new Error(`حقل TLV رقم ${tag} يتجاوز 255 بايت`);
-        }
-        chunks.push(tag, valueBytes.length);
-        for (const b of valueBytes) chunks.push(b);
-      };
-
-      appendField(1, data.sellerName);
-      appendField(2, data.vatNumber);
-      appendField(3, data.timestamp);
-      appendField(4, this.formatAmount(data.totalWithVat));
-      appendField(5, this.formatAmount(data.vatTotal));
-
-      return this.bytesToBase64(new Uint8Array(chunks));
-    },
-
-    formatAmount(value) {
-      const num = Utils.roundMoney(value);
-      if (!Number.isFinite(num)) return '0';
-      let str = num.toFixed(2);
-      str = str.replace(/\.?0+$/, '');
-      return str || '0';
-    },
-
-    buildTimestamp(date, time) {
-      if (!date || !time) {
-        throw new Error('تاريخ ووقت الفاتورة مطلوبان لتوليد QR');
-      }
-      let timeNorm = String(time).trim();
-      if (/^\d{2}:\d{2}$/.test(timeNorm)) {
-        timeNorm += ':00';
-      } else if (!/^\d{2}:\d{2}:\d{2}$/.test(timeNorm)) {
-        throw new Error('صيغة الوقت يجب أن تكون HH:MM أو HH:MM:SS');
-      }
-      const isoLocal = `${date}T${timeNorm}+03:00`;
-      const dt = new Date(isoLocal);
-      if (Number.isNaN(dt.getTime())) {
-        throw new Error('تاريخ أو وقت الفاتورة غير صالح');
-      }
-      return dt.toISOString().replace(/\.\d{3}Z$/, 'Z');
-    },
-
-    validatePhase1(data) {
-      if (!data.sellerName || !String(data.sellerName).trim()) {
-        return { ok: false, reason: 'اسم البائع مطلوب لتوليد QR' };
-      }
-      if (!data.vatNumber || !/^\d{15}$/.test(String(data.vatNumber))) {
-        return {
-          ok: false,
-          reason: 'الرقم الضريبي مطلوب ويجب أن يتكون من 15 رقمًا بالضبط'
-        };
-      }
-      if (!data.timestamp || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(data.timestamp)) {
-        return { ok: false, reason: 'الطابع الزمني بصيغة ISO 8601 UTC مطلوب' };
-      }
-      if (!Number.isFinite(data.totalWithVat) || data.totalWithVat < 0) {
-        return { ok: false, reason: 'إجمالي الفاتورة غير صالح' };
-      }
-      if (!Number.isFinite(data.vatTotal) || data.vatTotal < 0) {
-        return { ok: false, reason: 'إجمالي الضريبة غير صالح' };
-      }
-      return { ok: true };
-    },
-
-    bytesToBase64(bytes) {
-      let binary = '';
-      const chunkSize = 0x8000;
-      for (let i = 0; i < bytes.length; i += chunkSize) {
-        const chunk = bytes.subarray(i, i + chunkSize);
-        for (let j = 0; j < chunk.length; j++) {
-          binary += String.fromCharCode(chunk[j]);
-        }
-      }
-      return btoa(binary);
-    },
-
-    parse(base64) {
-      try {
-        const binary = atob(base64);
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) {
-          bytes[i] = binary.charCodeAt(i);
-        }
-        const decoder = new TextDecoder('utf-8');
-        const fields = [];
-        let i = 0;
-        while (i < bytes.length) {
-          if (i + 2 > bytes.length) throw new Error('TLV مقطوع عند الرأس');
-          const tag = bytes[i++];
-          const len = bytes[i++];
-          if (tag === 0) throw new Error('Tag صفري غير صالح');
-          if (i + len > bytes.length) throw new Error(`حقل ${tag} مقطوع`);
-          const valueBytes = bytes.slice(i, i + len);
-          i += len;
-          fields.push({
-            tag,
-            length: len,
-            value: decoder.decode(valueBytes),
-            rawBytes: Array.from(valueBytes)
-          });
-        }
-        return { ok: true, fields };
-      } catch (error) {
-        return { ok: false, error: error.message };
-      }
-    }
-  };
-
-  // ============================================================
-  //  QR — إدارة التوليد والعرض
-  //  - مع رقم ضريبي 15 رقمًا → ZATCA TLV
-  //  - بدون رقم ضريبي → نص عربي بسيط (فاتورة مبيعات)
+  //  QR (محذوف — دالة فارغة للتوافق مع الاستدعاءات القديمة)
   // ============================================================
 
   const QR = {
-    lastPayload: '',
-    lastType: 'none', // 'zatca' | 'text' | 'none'
-    lastError: '',
-
-    async refresh(customData = null) {
-      const canvas = UI.els.qrCanvas;
-      const data = customData || Invoice.getInvoiceData();
-
-      try {
-        const payload = this.buildPayload(data);
-        this.lastPayload = payload;
-        this.lastType = this.detectType(payload);
-        this.lastError = '';
-        Invoice.state.qrText = payload;
-
-        if (canvas) {
-          this.clearCanvas(canvas);
-          await this.draw(canvas, payload, 180);
-        }
-
-        const hint = this.lastType === 'zatca'
-          ? `QR ZATCA Phase 1 — ${data.number}`
-          : this.lastType === 'text'
-            ? `QR مبيعات — ${data.number}`
-            : `QR — ${data.number}`;
-        UI.els.qrHint.textContent = hint;
-        return payload;
-
-      } catch (error) {
-        this.lastError = error.message;
-        this.lastPayload = '';
-        this.lastType = 'none';
-        Invoice.state.qrText = '';
-
-        if (canvas) this.clearCanvas(canvas);
-        UI.els.qrHint.textContent = `تعذر توليد QR: ${error.message}`;
-        console.warn('QR generation failed:', error);
-        return '';
-      }
-    },
-
-    buildPayload(data) {
-      const vatNumber = data.vatNumber || '';
-      const hasVat = /^\d{15}$/.test(vatNumber);
-
-      if (hasVat) {
-        const timestamp = ZatcaQR.buildTimestamp(data.date, data.time);
-        const payloadData = {
-          sellerName: BUSINESS.name,
-          vatNumber,
-          timestamp,
-          totalWithVat: data.totals?.total || 0,
-          vatTotal: data.totals?.tax || 0
-        };
-        const validation = ZatcaQR.validatePhase1(payloadData);
-        if (!validation.ok) {
-          throw new Error(validation.reason);
-        }
-        return ZatcaQR.buildPhase1(payloadData);
-      }
-
-      // ✅ QR مبيعات — نص عربي بسيط (غير ضريبي)
-      const lines = [
-        BUSINESS.name,
-        `فاتورة: ${String(data.number || '').trim()}`,
-        `التاريخ: ${data.date || Utils.todayIso()} ${Utils.formatTime(data.time || Utils.currentTimeIso())}`,
-        `الإجمالي: ${Utils.formatMoney(data.totals?.total || 0)}`
-      ];
-      return lines.join('\n');
-    },
-
-    buildPayloadSafe(data) {
-      try {
-        return this.buildPayload(data);
-      } catch (error) {
-        console.warn('QR build failed (safe):', error.message);
-        return '';
-      }
-    },
-
-    detectType(payload) {
-      if (!payload) return 'none';
-      if (payload.includes('\n')) return 'text';
-      if (/^[A-Za-z0-9+/=]+$/.test(payload)) return 'zatca';
-      return 'text';
-    },
-
-    draw(canvas, text, width) {
-      return new Promise((resolve, reject) => {
-        if (!window.QRCode || typeof window.QRCode.toCanvas !== 'function') {
-          reject(new Error('مكتبة QR غير متاحة'));
-          return;
-        }
-        if (!text) {
-          reject(new Error('نص QR فارغ'));
-          return;
-        }
-        window.QRCode.toCanvas(canvas, text, {
-          width,
-          margin: 1,
-          errorCorrectionLevel: 'M',
-          color: { dark: '#111827', light: '#ffffff' }
-        }, error => error ? reject(error) : resolve());
-      });
-    },
-
-    clearCanvas(canvas) {
-      const ctx = canvas.getContext('2d');
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    async refresh() {
+      return '';
     }
   };
 
@@ -782,7 +539,6 @@
       items: [],
       nextItemId: 1,
       logoDataUrl: '',
-      qrText: '',
       activeInvoiceId: null,
       editingInvoiceId: null,
       invoiceCommitted: false,
@@ -895,7 +651,6 @@
       UI.els.taxAmount.textContent = Utils.formatMoney(totals.tax);
       UI.els.totalAmount.textContent = Utils.formatMoney(totals.total);
 
-      // ✅ إدارة وضع "بدون ضريبة" (يخفي الحقول والأعمدة تلقائيًا)
       const hasTax = Number(UI.els.taxRate.value) > 0;
       document.body.classList.toggle('no-tax', !hasTax);
     },
@@ -1332,7 +1087,6 @@
       this.renderItems();
       this.recalculate();
       this.updateModeUI();
-      QR.refresh();
       UI.closeModal(UI.els.historyModal);
       UI.showStatus(`تم تحميل الفاتورة ${entry.number} للتعديل. اضغط «حفظ التعديلات» بعد الانتهاء.`);
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1356,11 +1110,9 @@
       f.customerName.value = '';
       f.whatsappNumber.value = '';
 
-      // ✅ إعادة الشروط إلى السياسة المحفوظة (أو السياسة الافتراضية)
       const savedSettings = Storage.read(STORAGE_KEYS.settings, null);
       f.invoiceTerms.value = String(savedSettings?.terms || DEFAULT_TERMS);
 
-      // ✅ افتراضي: بدون ضريبة (المستخدم غير مسجل ضريبيًا)
       const hasVat = /^\d{15}$/.test(f.sellerVatNumber.value.trim());
       f.taxRate.value = hasVat ? '15' : '0';
       f.taxIncluded.checked = false;
@@ -1379,7 +1131,6 @@
       this.addItem({});
       this.recalculate();
       this.updateModeUI();
-      QR.refresh();
     },
 
     saveSettings() {
@@ -1400,7 +1151,6 @@
       const f = UI.els;
 
       if (!saved || typeof saved !== 'object') {
-        // ✅ إعدادات افتراضية: بدون ضريبة + السياسة الجديدة
         f.taxRate.value = '0';
         f.taxIncluded.checked = false;
         f.invoiceTerms.value = DEFAULT_TERMS;
@@ -1410,7 +1160,6 @@
       const savedVat = String(saved.vatNumber || '').replace(/\D/g, '').slice(0, 15);
       f.sellerVatNumber.value = savedVat;
 
-      // ✅ إذا لا يوجد رقم ضريبي، أجبر taxRate على 0
       const hasVat = /^\d{15}$/.test(savedVat);
       if (hasVat) {
         f.taxRate.value = String(saved.taxRate ?? 15);
@@ -1421,7 +1170,6 @@
       }
 
       f.invoiceTitle.value = String(saved.invoiceTitle || 'فاتورة مبيعات');
-      // ✅ لو المستخدم ما عدّل الشروط سابقًا، تظهر السياسة الجديدة تلقائيًا
       f.invoiceTerms.value = String(saved.terms || DEFAULT_TERMS);
       this.state.logoDataUrl = String(saved.logoDataUrl || '');
       this.updateLogoPreview();
@@ -1496,115 +1244,123 @@
   };
 
   // ============================================================
-  //  الطباعة وإنشاء PDF
+  //  الطباعة وإنشاء PDF (تصميم احترافي — بدون QR)
   // ============================================================
 
   const Print = {
     async renderPrint(data) {
       const effectiveLogo = data.logoDataUrl || Invoice.state.logoDataUrl || '';
-      const qrPayload = QR.buildPayloadSafe(data);
-      const qrIsZatca = Boolean(qrPayload) && !qrPayload.includes('\n') && /^[A-Za-z0-9+/=]+$/.test(qrPayload);
       const hasTax = Number(data.taxRate) > 0 && Number(data.totals.tax) > 0;
 
       const rows = data.items.map((item, index) => {
         const v = Invoice.calculateItem(item, data.taxRate, data.taxIncluded);
         return `
           <tr>
-            <td>${index + 1}</td>
-            <td>${Utils.escapeHtml(item.partNumber || '—')}</td>
-            <td class="desc">${Utils.escapeHtml(item.description || '—')}</td>
-            <td>${Utils.formatNumber(item.quantity)}</td>
-            <td>${Utils.formatNumber(item.unitPrice)}</td>
-            ${hasTax ? `<td>${Utils.formatNumber(v.subtotal)}</td><td>${Utils.formatNumber(v.tax)}</td>` : ''}
-            <td>${Utils.formatNumber(v.total)}</td>
+            <td class="cell-num">${index + 1}</td>
+            <td class="cell-part">${Utils.escapeHtml(item.partNumber || '—')}</td>
+            <td class="cell-desc">${Utils.escapeHtml(item.description || '—')}</td>
+            <td class="cell-qty">${Utils.formatNumber(item.quantity)}</td>
+            <td class="cell-price">${Utils.formatNumber(item.unitPrice)}</td>
+            ${hasTax ? `<td class="cell-money">${Utils.formatNumber(v.subtotal)}</td><td class="cell-money">${Utils.formatNumber(v.tax)}</td>` : ''}
+            <td class="cell-total">${Utils.formatNumber(v.total)}</td>
           </tr>`;
       }).join('');
 
       const logo = effectiveLogo
         ? `<img class="print-logo" src="${effectiveLogo}" alt="شعار المنشأة">`
-        : '<div></div>';
-      const vatLine = data.vatNumber
-        ? `<div><strong>الرقم الضريبي:</strong> <span dir="ltr">${Utils.escapeHtml(data.vatNumber)}</span></div>`
-        : '';
-      const customerLine = data.customerName
-        ? `<div><strong>اسم العميل:</strong> ${Utils.escapeHtml(data.customerName)}</div>`
+        : `<div class="print-logo-placeholder">${Utils.escapeHtml(BUSINESS.name.charAt(0))}</div>`;
+
+      const vatInfo = data.vatNumber
+        ? `<div class="info-line"><span class="info-label">الرقم الضريبي</span><span class="info-value">${Utils.escapeHtml(data.vatNumber)}</span></div>`
         : '';
 
-      // ✅ عرض السياسة كاملة مع احترام فواصل الأسطر
-      const terms = data.terms
-        ? `<div class="print-terms"><strong>سياسة الاستبدال والاسترجاع:</strong><br>${Utils.escapeHtml(data.terms).replace(/\r?\n/g, '<br>')}</div>`
-        : '';
+      const customerInfo = `<div class="info-line"><span class="info-label">العميل</span><span class="info-value${data.customerName ? '' : ' info-muted'}">${data.customerName ? Utils.escapeHtml(data.customerName) : '—'}</span></div>`;
 
-      const qrWarning = !qrPayload
-        ? '<div class="print-qr-warning">⚠️ تعذر توليد QR</div>'
-        : '';
-
-      const taxHeaders = hasTax ? '<th>قبل الضريبة</th><th>الضريبة</th>' : '';
       const taxSummary = hasTax
-        ? `<div><span>المجموع قبل الضريبة</span><strong>${Utils.formatMoney(data.totals.subtotal)}</strong></div>
-           <div><span>ضريبة القيمة المضافة (${Utils.formatNumber(data.taxRate)}%)</span><strong>${Utils.formatMoney(data.totals.tax)}</strong></div>`
+        ? `<div class="sum-row"><span>المجموع قبل الضريبة</span><span>${Utils.formatMoney(data.totals.subtotal)}</span></div>
+           <div class="sum-row"><span>ضريبة القيمة المضافة (${Utils.formatNumber(data.taxRate)}%)</span><span>${Utils.formatMoney(data.totals.tax)}</span></div>`
         : '';
       const totalLabel = hasTax ? 'الإجمالي شامل الضريبة' : 'الإجمالي';
+
+      const policyBlock = data.terms
+        ? `<div class="print-policy">
+             <div class="policy-title">سياسة الاستبدال والاسترجاع</div>
+             <div class="policy-body">${Utils.escapeHtml(data.terms).replace(/\r?\n/g, '<br>')}</div>
+           </div>`
+        : '';
 
       const container = UI.els.invoicePrintContainer;
       container.innerHTML = `
         <div class="print-sheet">
-          <div class="print-header">
-            <div>${logo}</div>
-            <div class="print-header-center">
-              <h1>${Utils.escapeHtml(data.title)}</h1>
-              <p>${Utils.escapeHtml(BUSINESS.name)}</p>
-            </div>
-            <div class="print-meta">
-              <div><strong>رقم الفاتورة:</strong><br><span dir="ltr">${Utils.escapeHtml(data.number)}</span></div>
-              <div><strong>تاريخ البيع:</strong><br><span dir="ltr">${Utils.escapeHtml(Utils.formatDate(data.date))}</span></div>
-              <div><strong>وقت البيع:</strong><br><span dir="ltr">${Utils.escapeHtml(Utils.formatTime(data.time))}</span></div>
-            </div>
-          </div>
 
-          <div class="print-business">
-            <div><strong>اسم المنشأة:</strong> ${Utils.escapeHtml(BUSINESS.name)}</div>
-            <div><strong>السجل التجاري:</strong> <span dir="ltr">${Utils.escapeHtml(BUSINESS.commercialRegistration)}</span></div>
-            <div class="wide"><strong>الموقع:</strong> ${Utils.escapeHtml(BUSINESS.address)}</div>
-            ${vatLine}
-            ${customerLine}
-          </div>
+          <header class="print-header">
+            <div class="print-header-logo">${logo}</div>
+            <div class="print-header-center">
+              <div class="print-company-name">${Utils.escapeHtml(BUSINESS.name)}</div>
+              <div class="print-company-meta">س.ت ${Utils.escapeHtml(BUSINESS.commercialRegistration)} — ${Utils.escapeHtml(BUSINESS.address)}</div>
+            </div>
+            <div class="print-header-right">
+              <div class="print-title-badge">${Utils.escapeHtml(data.title || 'فاتورة مبيعات')}</div>
+              <div class="print-number">${Utils.escapeHtml(data.number)}</div>
+            </div>
+          </header>
+
+          <section class="print-meta-grid">
+            <div class="print-meta-col">
+              <div class="info-line"><span class="info-label">تاريخ البيع</span><span class="info-value">${Utils.escapeHtml(Utils.formatDate(data.date))}</span></div>
+              <div class="info-line"><span class="info-label">وقت البيع</span><span class="info-value">${Utils.escapeHtml(Utils.formatTime(data.time))}</span></div>
+            </div>
+            <div class="print-meta-col">
+              ${customerInfo}
+              ${vatInfo}
+            </div>
+          </section>
 
           <table class="print-table">
             <thead>
               <tr>
-                <th>#</th><th>رقم القطعة</th><th>الوصف</th><th>الكمية</th><th>سعر الوحدة</th>${taxHeaders}<th>الإجمالي</th>
+                <th class="col-num">#</th>
+                <th class="col-part">رقم القطعة</th>
+                <th class="col-desc">الوصف</th>
+                <th class="col-qty">الكمية</th>
+                <th class="col-price">سعر الوحدة</th>
+                ${hasTax ? '<th class="col-money">قبل الضريبة</th><th class="col-money">الضريبة</th>' : ''}
+                <th class="col-total">الإجمالي</th>
               </tr>
             </thead>
             <tbody>${rows}</tbody>
           </table>
 
-          <div class="print-bottom">
-            <div class="print-summary">
+          <section class="print-summary-section">
+            <div class="print-summary-box">
               ${taxSummary}
-              <div><span>${totalLabel}</span><strong>${Utils.formatMoney(data.totals.total)}</strong></div>
+              <div class="sum-row sum-total">
+                <span>${totalLabel}</span>
+                <span>${Utils.formatMoney(data.totals.total)}</span>
+              </div>
             </div>
-            <div class="print-qr">
-              <canvas id="printQrCanvas" width="130" height="130"></canvas>
-              <div class="print-qr-label">رمز QR</div>
-              <div class="print-qr-sub">${qrIsZatca ? 'ZATCA Phase 1 — TLV' : (qrPayload ? 'QR مبيعات' : '—')}</div>
-              ${qrWarning}
+          </section>
+
+          <section class="print-signatures">
+            <div class="signature-block">
+              <div class="signature-line"></div>
+              <div class="signature-label">توقيع البائع</div>
             </div>
-          </div>
-          ${terms}
-          <div class="print-footer">
-            ${Utils.escapeHtml(BUSINESS.name)} — السجل التجاري <span dir="ltr">${Utils.escapeHtml(BUSINESS.commercialRegistration)}</span>
-          </div>
+            <div class="signature-block">
+              <div class="signature-line"></div>
+              <div class="signature-label">توقيع العميل</div>
+            </div>
+          </section>
+
+          ${policyBlock}
+
+          <footer class="print-footer">
+            <span>${Utils.escapeHtml(BUSINESS.name)}</span>
+            <span>•</span>
+            <span>س.ت ${Utils.escapeHtml(BUSINESS.commercialRegistration)}</span>
+          </footer>
         </div>`;
 
-      if (qrPayload) {
-        try {
-          const printCanvas = document.getElementById('printQrCanvas');
-          await QR.draw(printCanvas, qrPayload, 130);
-        } catch (error) {
-          console.warn('Print QR draw failed:', error);
-        }
-      }
       return container.querySelector('.print-sheet');
     },
 
@@ -1721,17 +1477,16 @@
       [f.invoiceTitle, f.invoiceDate, f.invoiceTime, f.taxRate, f.invoiceTerms].forEach(el =>
         el.addEventListener('input', this.handleInvoiceChange.bind(this))
       );
-      f.customerName.addEventListener('input', () => { /* اسم العميل لا يدخل في QR */ });
+      f.customerName.addEventListener('input', () => { /* اسم العميل */ });
       f.invoiceNumber.addEventListener('input', () => {
         Invoice.recalculate();
         Invoice.updateModeUI();
-        QR.refresh();
       });
       f.taxIncluded.addEventListener('change', this.handleInvoiceChange.bind(this));
       f.sellerVatNumber.addEventListener('input', () => {
         f.sellerVatNumber.value = Utils.toLatinDigits(f.sellerVatNumber.value).replace(/\D/g, '').slice(0, 15);
         Invoice.saveSettings();
-        QR.refresh();
+        this.updateTaxVisibility();
       });
       f.whatsappNumber.addEventListener('input', () => {
         f.whatsappNumber.value = Utils.toLatinDigits(f.whatsappNumber.value).replace(/[^0-9+]/g, '').slice(0, 18);
@@ -1806,6 +1561,17 @@
       });
     },
 
+    updateTaxVisibility() {
+      // إذا لم يوجد رقم ضريبي 15 رقمًا → force taxRate = 0
+      const vat = UI.els.sellerVatNumber.value.trim();
+      const hasVat = /^\d{15}$/.test(vat);
+      if (!hasVat) {
+        UI.els.taxRate.value = '0';
+        UI.els.taxIncluded.checked = false;
+      }
+      Invoice.recalculate();
+    },
+
     handleInvoiceChange() {
       const rate = Utils.clamp(UI.els.taxRate.value, 0, 100);
       if (String(rate) !== UI.els.taxRate.value && document.activeElement !== UI.els.taxRate) {
@@ -1815,7 +1581,6 @@
       if (!Invoice.isEditing()) {
         Invoice.saveSettings();
       }
-      QR.refresh();
     },
 
     handleItemInput(e) {
@@ -1829,7 +1594,6 @@
       else if (field === 'unitPrice') item.unitPrice = Utils.nonNegative(input.value, 0);
       else item[field] = input.value;
       Invoice.recalculate();
-      QR.refresh();
     },
 
     handleItemClick(e) {
@@ -1845,7 +1609,6 @@
       }
       Invoice.renderItems();
       Invoice.recalculate();
-      QR.refresh();
     },
 
     openProductPicker() {
@@ -1884,7 +1647,6 @@
         existing.quantity += 1;
         Invoice.renderItems();
         Invoice.recalculate();
-        QR.refresh();
         UI.closeModal(UI.els.productPickerModal);
         UI.showStatus(`تمت زيادة كمية ${product.name} في الفاتورة.`);
         return;
@@ -1907,7 +1669,6 @@
       } else {
         Invoice.addItem(model);
       }
-      QR.refresh();
       UI.closeModal(UI.els.productPickerModal);
       UI.showStatus(`تمت إضافة ${product.name} من المخزون.`);
     },
@@ -2023,7 +1784,6 @@
         existing.quantity += 1;
         Invoice.renderItems();
         Invoice.recalculate();
-        QR.refresh();
         UI.showStatus(`تمت زيادة كمية ${product.name} في الفاتورة.`);
         return;
       }
@@ -2044,7 +1804,6 @@
       } else {
         Invoice.addItem(model);
       }
-      QR.refresh();
       UI.showStatus(`تمت إضافة ${product.name} من المخزون.`);
     },
 
@@ -2430,7 +2189,6 @@
       const result = Invoice.persistInvoice(data, { commitIfDraft: false });
       if (!result.ok) return;
 
-      await QR.refresh(result.record);
       this.renderDashboard();
       this.renderProductsTable();
 
@@ -2455,7 +2213,6 @@
       const result = Invoice.persistInvoice(data, { commitIfDraft: true });
       if (!result.ok) return;
 
-      await QR.refresh(result.record);
       const blob = await Print.createPdfBlob(result.record);
       Utils.downloadBlob(blob, `${Utils.safeFileName(result.record.number)}.pdf`);
 
@@ -2482,7 +2239,6 @@
         return;
       }
 
-      await QR.refresh(result.record);
       const blob = await Print.createPdfBlob(result.record);
       const file = new File([blob], `${Utils.safeFileName(result.record.number)}.pdf`, { type: 'application/pdf' });
       const message = WhatsApp.buildMessage(result.record);
@@ -2529,7 +2285,6 @@
       const result = Invoice.persistInvoice(data, { commitIfDraft: true });
       if (!result.ok) return;
 
-      await QR.refresh(result.record);
       await Print.renderPrint(result.record);
 
       this.renderDashboard();
