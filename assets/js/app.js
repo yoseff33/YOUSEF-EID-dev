@@ -1,10 +1,12 @@
 /**
  * ============================================================
  *  نظام فواتير ومخزون - مؤسسة يوسف عيد المطيري
- *  الإصدار V4.0
+ *  الإصدار V4.1
  *  - بدون QR/باركود
  *  - سياسة استبدال واسترجاع في الفوتر
  *  - تصميم فاتورة احترافي
+ *  - طريقة الدفع + ملاحظات إضافية
+ *  - إزالة التوقيعات من الفاتورة
  * ============================================================
  */
 
@@ -37,6 +39,12 @@
   const MAX_HISTORY = 250;
   const MAX_MOVEMENTS = 1500;
   const MAX_REVISIONS_PER_INVOICE = 20;
+
+  const PAYMENT_LABELS = Object.freeze({
+    cash: 'نقدي',
+    transfer: 'تحويل بنكي',
+    card: 'شبكة / بطاقة'
+  });
 
   // ============================================================
   //  وحدة التخزين
@@ -91,6 +99,8 @@
         date: String(entry.date || Utils.todayIso()),
         time: String(entry.time || Utils.currentTimeIso()),
         customerName: String(entry.customerName || '').trim(),
+        paymentMethod: String(entry.paymentMethod || ''),
+        notes: String(entry.notes || ''),
         whatsappNumber: Utils.normalizeWhatsapp(entry.whatsappNumber || ''),
         vatNumber: String(entry.vatNumber || '').replace(/\D/g, '').slice(0, 15),
         taxRate: Utils.clamp(entry.taxRate ?? 15, 0, 100),
@@ -306,6 +316,7 @@
         invoiceDate: document.getElementById('invoiceDate'),
         invoiceTime: document.getElementById('invoiceTime'),
         customerName: document.getElementById('customerName'),
+        paymentMethod: document.getElementById('paymentMethod'),
         invoiceModeStatus: document.getElementById('invoiceModeStatus'),
         invoiceTimestampsHint: document.getElementById('invoiceTimestampsHint'),
         whatsappNumber: document.getElementById('whatsappNumber'),
@@ -318,6 +329,7 @@
         subtotalAmount: document.getElementById('subtotalAmount'),
         taxAmount: document.getElementById('taxAmount'),
         totalAmount: document.getElementById('totalAmount'),
+        invoiceNotes: document.getElementById('invoiceNotes'),
         invoiceTerms: document.getElementById('invoiceTerms'),
 
         editActionButtons: document.getElementById('editActionButtons'),
@@ -521,7 +533,7 @@
   };
 
   // ============================================================
-  //  QR (محذوف — دالة فارغة للتوافق مع الاستدعاءات القديمة)
+  //  QR (محذوف — دالة فارغة للتوافق)
   // ============================================================
 
   const QR = {
@@ -723,6 +735,8 @@
         date: UI.els.invoiceDate.value || Utils.todayIso(),
         time: UI.els.invoiceTime.value || Utils.currentTimeIso(),
         customerName: UI.els.customerName.value.trim(),
+        paymentMethod: UI.els.paymentMethod.value || '',
+        notes: UI.els.invoiceNotes.value.trim(),
         whatsappNumber: Utils.normalizeWhatsapp(UI.els.whatsappNumber.value),
         vatNumber: UI.els.sellerVatNumber.value.trim(),
         taxRate: Utils.clamp(UI.els.taxRate.value, 0, 100),
@@ -814,6 +828,12 @@
       if ((beforeEntry.customerName || '') !== (afterData.customerName || '')) {
         changes.push(`تغيير اسم العميل من "${beforeEntry.customerName || 'فارغ'}" إلى "${afterData.customerName || 'فارغ'}"`);
       }
+      if ((beforeEntry.paymentMethod || '') !== (afterData.paymentMethod || '')) {
+        changes.push(`تغيير طريقة الدفع من "${PAYMENT_LABELS[beforeEntry.paymentMethod] || 'بدون'}" إلى "${PAYMENT_LABELS[afterData.paymentMethod] || 'بدون'}"`);
+      }
+      if ((beforeEntry.notes || '') !== (afterData.notes || '')) {
+        changes.push('تحديث الملاحظات الإضافية');
+      }
       if (Utils.roundMoney(beforeEntry.totals?.total) !== Utils.roundMoney(afterData.totals?.total)) {
         changes.push(`تغيير الإجمالي من ${Utils.formatMoney(beforeEntry.totals?.total || 0)} إلى ${Utils.formatMoney(afterData.totals?.total || 0)}`);
       }
@@ -858,6 +878,8 @@
         date: entry.date,
         time: entry.time,
         customerName: entry.customerName || '',
+        paymentMethod: entry.paymentMethod || '',
+        notes: entry.notes || '',
         vatNumber: entry.vatNumber || '',
         taxRate: entry.taxRate,
         taxIncluded: entry.taxIncluded,
@@ -1053,6 +1075,8 @@
       f.invoiceDate.value = entry.date || Utils.todayIso();
       f.invoiceTime.value = entry.time || Utils.currentTimeIso();
       f.customerName.value = entry.customerName || '';
+      f.paymentMethod.value = entry.paymentMethod || '';
+      f.invoiceNotes.value = entry.notes || '';
       f.whatsappNumber.value = entry.whatsappNumber || '';
       f.sellerVatNumber.value = String(entry.vatNumber || '').replace(/\D/g, '').slice(0, 15);
       f.taxRate.value = String(entry.taxRate ?? 0);
@@ -1108,6 +1132,8 @@
       f.invoiceDate.value = Utils.todayIso();
       f.invoiceTime.value = Utils.currentTimeIso();
       f.customerName.value = '';
+      f.paymentMethod.value = '';
+      f.invoiceNotes.value = '';
       f.whatsappNumber.value = '';
 
       const savedSettings = Storage.read(STORAGE_KEYS.settings, null);
@@ -1244,7 +1270,9 @@
   };
 
   // ============================================================
-  //  الطباعة وإنشاء PDF (تصميم احترافي — بدون QR)
+  //  الطباعة وإنشاء PDF (تصميم احترافي — بدون QR — بدون توقيعات)
+  //  ترتيب المحتوى:
+  //    header → meta → table → summary → notes → policy → footer
   // ============================================================
 
   const Print = {
@@ -1276,6 +1304,18 @@
 
       const customerInfo = `<div class="info-line"><span class="info-label">العميل</span><span class="info-value${data.customerName ? '' : ' info-muted'}">${data.customerName ? Utils.escapeHtml(data.customerName) : '—'}</span></div>`;
 
+      const paymentLabel = PAYMENT_LABELS[data.paymentMethod] || data.paymentMethod || '';
+      const paymentInfo = paymentLabel
+        ? `<div class="info-line"><span class="info-label">طريقة الدفع</span><span class="info-value">${Utils.escapeHtml(paymentLabel)}</span></div>`
+        : '';
+
+      const notesBlock = data.notes
+        ? `<div class="print-notes">
+             <div class="notes-title">ملاحظات إضافية</div>
+             <div class="notes-body">${Utils.escapeHtml(data.notes).replace(/\r?\n/g, '<br>')}</div>
+           </div>`
+        : '';
+
       const taxSummary = hasTax
         ? `<div class="sum-row"><span>المجموع قبل الضريبة</span><span>${Utils.formatMoney(data.totals.subtotal)}</span></div>
            <div class="sum-row"><span>ضريبة القيمة المضافة (${Utils.formatNumber(data.taxRate)}%)</span><span>${Utils.formatMoney(data.totals.tax)}</span></div>`
@@ -1283,10 +1323,10 @@
       const totalLabel = hasTax ? 'الإجمالي شامل الضريبة' : 'الإجمالي';
 
       const policyBlock = data.terms
-        ? `<div class="print-policy">
+        ? `<section class="print-policy">
              <div class="policy-title">سياسة الاستبدال والاسترجاع</div>
              <div class="policy-body">${Utils.escapeHtml(data.terms).replace(/\r?\n/g, '<br>')}</div>
-           </div>`
+           </section>`
         : '';
 
       const container = UI.els.invoicePrintContainer;
@@ -1309,6 +1349,7 @@
             <div class="print-meta-col">
               <div class="info-line"><span class="info-label">تاريخ البيع</span><span class="info-value">${Utils.escapeHtml(Utils.formatDate(data.date))}</span></div>
               <div class="info-line"><span class="info-label">وقت البيع</span><span class="info-value">${Utils.escapeHtml(Utils.formatTime(data.time))}</span></div>
+              ${paymentInfo}
             </div>
             <div class="print-meta-col">
               ${customerInfo}
@@ -1341,16 +1382,7 @@
             </div>
           </section>
 
-          <section class="print-signatures">
-            <div class="signature-block">
-              <div class="signature-line"></div>
-              <div class="signature-label">توقيع البائع</div>
-            </div>
-            <div class="signature-block">
-              <div class="signature-line"></div>
-              <div class="signature-label">توقيع العميل</div>
-            </div>
-          </section>
+          ${notesBlock}
 
           ${policyBlock}
 
@@ -1390,6 +1422,17 @@
         const pageWidthMm = 210;
         const pageHeightMm = 297;
         const pageHeightPx = Math.floor(canvas.width * pageHeightMm / pageWidthMm);
+
+        // إذا كانت الفاتورة أقصر من صفحة واحدة — نوسّطها عموديًا
+        if (canvas.height <= pageHeightPx) {
+          const contentHeightMm = canvas.height * pageWidthMm / canvas.width;
+          const topMarginMm = Math.max(0, (pageHeightMm - contentHeightMm) / 2);
+          const imageData = canvas.toDataURL('image/jpeg', 0.94);
+          pdf.addImage(imageData, 'JPEG', 0, topMarginMm, pageWidthMm, contentHeightMm, undefined, 'FAST');
+          return pdf.output('blob');
+        }
+
+        // فواتير متعددة الصفحات — تقسيم عادي من الأعلى
         let offsetY = 0;
         let page = 0;
         while (offsetY < canvas.height) {
@@ -1428,6 +1471,9 @@
       ];
       if (data.customerName) {
         lines.push(`العميل: ${data.customerName}`);
+      }
+      if (PAYMENT_LABELS[data.paymentMethod]) {
+        lines.push(`طريقة الدفع: ${PAYMENT_LABELS[data.paymentMethod]}`);
       }
       lines.push(`الإجمالي: ${Utils.formatMoney(data.totals.total)}`);
       lines.push('تم تجهيز ملف الفاتورة بصيغة PDF.');
@@ -1474,7 +1520,7 @@
       f.itemsBody.addEventListener('input', this.handleItemInput.bind(this));
       f.itemsBody.addEventListener('click', this.handleItemClick.bind(this));
 
-      [f.invoiceTitle, f.invoiceDate, f.invoiceTime, f.taxRate, f.invoiceTerms].forEach(el =>
+      [f.invoiceTitle, f.invoiceDate, f.invoiceTime, f.taxRate, f.invoiceTerms, f.invoiceNotes, f.paymentMethod].forEach(el =>
         el.addEventListener('input', this.handleInvoiceChange.bind(this))
       );
       f.customerName.addEventListener('input', () => { /* اسم العميل */ });
@@ -1562,7 +1608,6 @@
     },
 
     updateTaxVisibility() {
-      // إذا لم يوجد رقم ضريبي 15 رقمًا → force taxRate = 0
       const vat = UI.els.sellerVatNumber.value.trim();
       const hasVat = /^\d{15}$/.test(vat);
       if (!hasVat) {
@@ -2266,142 +2311,3 @@
           }
           console.warn('تعذرت مشاركة الملف مباشرة، سيتم فتح واتساب ويب.', error);
         }
-      }
-
-      Utils.downloadBlob(blob, file.name);
-      const whatsappUrl = WhatsApp.buildUrl(result.record.whatsappNumber, message);
-      if (whatsappTab && !whatsappTab.closed) {
-        whatsappTab.location.href = whatsappUrl;
-      } else {
-        window.open(whatsappUrl, '_blank', 'noopener');
-      }
-      UI.showStatus(result.newlyCommitted
-        ? 'تم اعتماد البيع وتنزيل PDF وفتح واتساب. أرفق ملف الفاتورة الذي تم تنزيله.'
-        : 'تم تنزيل PDF وفتح واتساب بدون خصم إضافي للمخزون. أرفق الملف في المحادثة.');
-    },
-
-    async printInvoice() {
-      const data = Invoice.getInvoiceData();
-      const result = Invoice.persistInvoice(data, { commitIfDraft: true });
-      if (!result.ok) return;
-
-      await Print.renderPrint(result.record);
-
-      this.renderDashboard();
-      this.renderProductsTable();
-
-      UI.showStatus(result.newlyCommitted
-        ? 'تم اعتماد البيع وخصم المخزون وتجهيز الطباعة.'
-        : 'تم تحديث الفاتورة وتجهيز الطباعة بدون خصم إضافي للمخزون.');
-      window.print();
-    },
-
-    newInvoice() {
-      const promptText = Invoice.isEditing()
-        ? 'أنت حاليًا في وضع تعديل فاتورة محفوظة.\n\nأي تغييرات لم تحفظها منذ آخر حفظ ستُفقد.\n\nهل تريد الخروج وفتح فاتورة جديدة؟'
-        : 'فتح فاتورة جديدة؟ سيتم مسح البنود الحالية فقط.';
-      if (!window.confirm(promptText)) return;
-      Invoice.resetToFreshInvoice();
-      UI.showStatus('تم فتح فاتورة جديدة مع الاحتفاظ ببيانات المنشأة والمخزون.');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    },
-
-    exportBackup() {
-      const backup = {
-        schema: 'yousef-auto-parts-backup-v1',
-        exportedAt: new Date().toISOString(),
-        business: BUSINESS,
-        settings: Storage.read(STORAGE_KEYS.settings, {}),
-        products: Inventory.products,
-        movements: Inventory.movements,
-        history: Storage.readHistory()
-      };
-      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json;charset=utf-8' });
-      Utils.downloadBlob(blob, `نسخة-احتياطية-قطع-الغيار-${Utils.todayIso()}.json`);
-      UI.showStatus('تم تنزيل نسخة احتياطية تشمل المنتجات والمخزون والفواتير وسجل التعديلات.');
-    },
-
-    async importBackup(e) {
-      const file = e.target.files?.[0];
-      e.target.value = '';
-      if (!file) return;
-      try {
-        const text = await file.text();
-        const backup = JSON.parse(text);
-        if (!backup || backup.schema !== 'yousef-auto-parts-backup-v1' || !Array.isArray(backup.products)) {
-          throw new Error('ملف غير صالح');
-        }
-        if (!window.confirm('استرجاع النسخة سيستبدل المنتجات والمخزون والفواتير الحالية. متأكد؟')) return;
-        const normalizedHistory = Array.isArray(backup.history)
-          ? backup.history.map((item, idx) => Storage.normalizeHistoryEntry(item, idx))
-          : [];
-        Storage.write(STORAGE_KEYS.settings, backup.settings || {});
-        Storage.write(STORAGE_KEYS.products, backup.products || []);
-        Storage.write(STORAGE_KEYS.movements, backup.movements || []);
-        Storage.write(STORAGE_KEYS.history, normalizedHistory);
-        window.alert('تم استرجاع النسخة بنجاح. سيتم تحديث الصفحة الآن.');
-        window.location.reload();
-      } catch (error) {
-        console.error(error);
-        UI.showStatus('تعذر استرجاع الملف. تأكد أنه نسخة احتياطية صادرة من نفس الموقع.', true);
-      }
-    },
-
-    exportProductsCsv() {
-      if (!Inventory.products.length) {
-        window.alert('ما فيه منتجات لتصديرها.');
-        return;
-      }
-      const rows = [
-        ['اسم المنتج', 'رقم القطعة', 'الباركود', 'الشركة', 'السيارات المتوافقة', 'سعر الشراء', 'سعر البيع', 'الكمية', 'حد التنبيه', 'الرف', 'ملاحظات'],
-        ...Inventory.products.map(p => [
-          p.name, p.partNumber, p.barcode, p.brand, p.vehicles,
-          p.costPrice, p.salePrice, p.stock, p.minStock, p.shelf, p.notes
-        ])
-      ];
-      const csv = '\uFEFF' + rows.map(row => row.map(cell => `"${String(cell ?? '').replaceAll('"', '""')}"`).join(',')).join('\r\n');
-      Utils.downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `منتجات-المخزون-${Utils.todayIso()}.csv`);
-    },
-
-    async runAction(button, action) {
-      const btns = [
-        UI.els.savePdfBtn, UI.els.sharePdfBtn, UI.els.printBtn,
-        UI.els.newInvoiceBtn, UI.els.saveEditsBtn, UI.els.saveEditBannerBtn
-      ].filter(Boolean);
-      btns.forEach(b => { b.disabled = true; });
-      const originalText = button.textContent;
-      button.textContent = 'جاري التجهيز...';
-      UI.showStatus('');
-      try {
-        await action();
-      } catch (error) {
-        if (error?.name !== 'AbortError') {
-          console.error(error);
-          UI.showStatus('صار خطأ أثناء تجهيز الفاتورة. جرّب مرة ثانية.', true);
-        }
-      } finally {
-        button.textContent = originalText;
-        btns.forEach(b => { b.disabled = false; });
-      }
-    },
-
-    applyLatinInputs() {
-      const selector = 'input[type="number"], input[type="date"], input[type="time"], input[inputmode="numeric"], input[inputmode="decimal"], input[inputmode="tel"], .latin-digits';
-      document.querySelectorAll(selector).forEach(el => {
-        el.lang = el.type === 'date' || el.type === 'time' ? 'en-GB' : 'en-US';
-        el.dir = 'ltr';
-        el.classList.add('latin-digits');
-        el.addEventListener('input', () => {
-          const converted = Utils.toLatinDigits(el.value);
-          if (converted !== el.value) el.value = converted;
-        });
-      });
-    }
-  };
-
-  // ============================================================
-  //  بدء التطبيق
-  // ============================================================
-  document.addEventListener('DOMContentLoaded', () => App.init());
-
-})();
