@@ -455,6 +455,15 @@ input[inputmode="tel"] {
 }
 
 /* ============================================================
+   ✅ إخفاء كل ما يتعلق بالضريبة عند تفعيل وضع "بدون ضريبة"
+   (JS يضيف class="no-tax" على body عندما taxRate = 0)
+   ============================================================ */
+body.no-tax [data-tax-ui="1"],
+body.no-tax [data-tax-col="1"] {
+  display: none !important;
+}
+
+/* ============================================================
    الجداول (الفواتير والمنتجات)
    ============================================================ */
 .table-scroll {
@@ -1401,6 +1410,7 @@ input[inputmode="tel"] {
   padding-top: 10px;
   font-size: 11px;
   white-space: pre-wrap;
+  line-height: 1.7;
 }
 .print-footer {
   margin-top: 18px;
@@ -1557,25 +1567,110 @@ input[inputmode="tel"] {
 }
 
 /* ============================================================
-   الطباعة (تجاوز كل شيء)
+   ✅ الطباعة (تجاوز كل شيء)
+   - @page margin: 10mm => كل صفحة تحصل على هامش تلقائي
+   - print-sheet padding: 0 => الاعتماد على @page
+   - width: 100% => تتكيف مع المساحة القابلة للطباعة (190mm)
+   - min-height: 277mm => يملأ الصفحة الأولى، ويرحّل الزائد
+   - page-break rules => منع قطع الصفوف والكتل
    ============================================================ */
 @media print {
   @page {
-    size: A4;
-    margin: 0;
+    size: A4 portrait;
+    margin: 10mm;
   }
+
+  *, *::before, *::after {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  html,
   body {
-    background: white;
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    height: auto !important;
+    overflow: visible !important;
   }
+
+  /* إخفاء كل شيء عدا حاوية الطباعة */
   body > *:not(.invoice-print-container) {
     display: none !important;
   }
+
+  /* تأكيد إضافي لأي عنصر مُعلّم بـ no-print */
+  .no-print,
+  .modal,
+  .site-header,
+  .site-footer,
+  .notice-card,
+  .edit-mode-banner,
+  button,
+  input,
+  textarea,
+  select {
+    display: none !important;
+  }
+
+  /* إعادة حاوية الطباعة إلى التدفق الطبيعي */
   .invoice-print-container {
     position: static !important;
     left: auto !important;
     top: auto !important;
     display: block !important;
-    width: 210mm !important;
-    min-height: 297mm !important;
+    width: 100% !important;
+    min-height: auto !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    overflow: visible !important;
+  }
+
+  /* ورقة الفاتورة: تملأ عرض المنطقة القابلة للطباعة */
+  .print-sheet {
+    width: 100% !important;
+    min-height: 277mm !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    background: #ffffff !important;
+  }
+
+  /* منع قطع الجداول بشكل سيء */
+  .print-table {
+    page-break-inside: auto;
+    break-inside: auto;
+  }
+  .print-table tr {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+  .print-table thead {
+    display: table-header-group;
+  }
+  .print-table tfoot {
+    display: table-footer-group;
+  }
+
+  /* إبقاء الكتل المهمة كوحدة واحدة */
+  .print-header,
+  .print-business,
+  .print-bottom,
+  .print-terms,
+  .print-footer {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  /* QR يجب أن يظهر دائماً */
+  .print-qr canvas {
+    width: 130px !important;
+    height: 130px !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 }
