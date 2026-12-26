@@ -29,7 +29,7 @@
     <section class="notice-card">
       <strong>يعمل بدون سيرفر:</strong>
       المنتجات والمخزون والفواتير محفوظة بشكل دائم داخل متصفح هذا الجهاز.
-      توقيع المرحلة الثانية (ECDSA / Fatoora) يتطلب خادمًا آمنًا ولا يُنفذ في المتصفح.
+      رمز QR يُولّد كنص مبيعات بسيط (غير ضريبي). عند التسجيل في ضريبة القيمة المضافة، أدخل رقمًا ضريبيًا 15 رقمًا وسيتحول QR تلقائيًا إلى ZATCA Phase 1.
     </section>
 
     <section class="edit-mode-banner" id="editModeBanner" hidden aria-live="polite">
@@ -101,9 +101,9 @@
 
       <div class="form-grid form-grid-2 top-gap">
         <label class="field">
-          <span>الرقم الضريبي <small>(اختياري - 15 رقمًا)</small></span>
-          <input id="sellerVatNumber" inputmode="numeric" maxlength="15" autocomplete="off" placeholder="أدخل الرقم الضريبي إن وجد">
-          <small class="hint">عند إدخال 15 رقمًا يُولّد TLV للمرحلة الأولى (5 وسوم). بدونها يُولّد QR داخلي.</small>
+          <span>الرقم الضريبي <small>(اختياري - 15 رقمًا — إن كنت مسجلًا في ضريبة القيمة المضافة)</small></span>
+          <input id="sellerVatNumber" inputmode="numeric" maxlength="15" autocomplete="off" placeholder="اتركه فارغًا إذا لم تكن مسجلًا ضريبيًا">
+          <small class="hint">إذا أدخلت 15 رقمًا، يتحول QR تلقائيًا إلى ZATCA Phase 1. إذا تركته فارغًا، يظهر QR نصي بسيط.</small>
         </label>
         <label class="field">
           <span>صورة أو شعار المحل <small>(اختياري)</small></span>
@@ -122,14 +122,14 @@
         <span class="step">2</span>
         <div>
           <h2>معلومات الفاتورة</h2>
-          <p>أدخل رقم الفاتورة وتاريخ البيع الفعلي واسم العميل وإعدادات الضريبة.</p>
+          <p>أدخل رقم الفاتورة وتاريخ البيع الفعلي واسم العميل.</p>
         </div>
       </div>
 
       <div class="form-grid form-grid-4 invoice-info-grid">
         <label class="field">
           <span>عنوان الفاتورة</span>
-          <input id="invoiceTitle" value="فاتورة ضريبية مبسطة" maxlength="80">
+          <input id="invoiceTitle" value="فاتورة مبيعات" maxlength="80">
         </label>
         <label class="field">
           <span>رقم الفاتورة</span>
@@ -158,16 +158,17 @@
         </div>
       </div>
 
-      <div class="tax-row top-gap">
+      <!-- ✅ حقول الضريبة — تظهر فقط عند taxRate > 0 -->
+      <div class="tax-row top-gap" data-tax-ui="1">
         <label class="switch-field">
-          <input id="taxIncluded" type="checkbox" checked>
+          <input id="taxIncluded" type="checkbox">
           <span class="switch"></span>
           <span>سعر الوحدة شامل الضريبة</span>
         </label>
         <label class="field compact-field">
           <span>نسبة الضريبة</span>
           <div class="input-suffix">
-            <input id="taxRate" type="number" min="0" max="100" step="0.01" value="15">
+            <input id="taxRate" type="number" min="0" max="100" step="0.01" value="0">
             <b>%</b>
           </div>
         </label>
@@ -198,8 +199,8 @@
               <th>الوصف</th>
               <th>الكمية</th>
               <th>سعر الوحدة</th>
-              <th>قبل الضريبة</th>
-              <th>الضريبة</th>
+              <th data-tax-col="1">قبل الضريبة</th>
+              <th data-tax-col="1">الضريبة</th>
               <th>الإجمالي</th>
               <th></th>
             </tr>
@@ -214,9 +215,9 @@
 
       <div class="summary-wrap">
         <div class="summary-card">
-          <div><span>المجموع قبل الضريبة</span><strong id="subtotalAmount">0.00 ريال</strong></div>
-          <div><span>ضريبة القيمة المضافة</span><strong id="taxAmount">0.00 ريال</strong></div>
-          <div class="summary-total"><span>الإجمالي شامل الضريبة</span><strong id="totalAmount">0.00 ريال</strong></div>
+          <div data-tax-ui="1"><span>المجموع قبل الضريبة</span><strong id="subtotalAmount">0.00 ريال</strong></div>
+          <div data-tax-ui="1"><span>ضريبة القيمة المضافة</span><strong id="taxAmount">0.00 ريال</strong></div>
+          <div class="summary-total"><span>الإجمالي</span><strong id="totalAmount">0.00 ريال</strong></div>
         </div>
       </div>
 
@@ -229,8 +230,8 @@
     <section class="panel action-panel">
       <div class="qr-preview">
         <canvas id="qrCanvas" width="160" height="160" aria-label="رمز QR للفاتورة"></canvas>
-        <p id="qrHint">رمز QR داخلي لتعريف الفاتورة.</p>
-        <small class="qr-disclaimer" id="qrDisclaimer">تنبيه: التوقيع الرقمي والربط الرسمي (Phase 2) يتطلبان خادمًا آمنًا؛ المتصفح لا يولّد ختمًا معتمدًا من الهيئة.</small>
+        <p id="qrHint">رمز QR للفاتورة.</p>
+        <small class="qr-disclaimer" id="qrDisclaimer">عند وجود رقم ضريبي 15 رقمًا يُولّد QR بصيغة ZATCA Phase 1. بدون رقم ضريبي يُولّد QR نصي بسيط. التوقيع الرقمي للربط (Phase 2) يتطلب خادمًا آمنًا.</small>
       </div>
       <div class="action-content">
         <label class="field whatsapp-recipient-field">
@@ -312,7 +313,7 @@
     </section>
   </div>
 
-  <!-- مودال اختيار منتج من المخزون -->
+  <!-- مودال اختيار منتج -->
   <div class="modal no-print" id="productPickerModal" aria-hidden="true">
     <div class="modal-backdrop" data-close-picker></div>
     <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="pickerTitle">
@@ -339,7 +340,7 @@
     </section>
   </div>
 
-  <!-- مودال قائمة الفواتير المحفوظة -->
+  <!-- مودال قائمة الفواتير -->
   <div class="modal no-print" id="historyModal" aria-hidden="true">
     <div class="modal-backdrop" data-close-history></div>
     <section class="modal-card modal-wide" role="dialog" aria-modal="true" aria-labelledby="historyTitle">
@@ -360,7 +361,7 @@
     </section>
   </div>
 
-  <!-- مودال سجل تعديلات الفاتورة -->
+  <!-- مودال سجل التعديلات -->
   <div class="modal no-print" id="revisionsModal" aria-hidden="true">
     <div class="modal-backdrop" data-close-revisions></div>
     <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="revisionsTitle">
