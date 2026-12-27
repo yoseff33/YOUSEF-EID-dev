@@ -1,4 +1,3 @@
-
 <!doctype html>
 <html lang="ar" dir="rtl">
 <head>
@@ -123,7 +122,7 @@
         <span class="step">2</span>
         <div>
           <h2>معلومات الفاتورة</h2>
-          <p>أدخل رقم الفاتورة وتاريخ البيع الفعلي واسم العميل.</p>
+          <p>أدخل رقم الفاتورة وتاريخ البيع الفعلي وطريقة الدفع.</p>
         </div>
       </div>
 
@@ -146,14 +145,8 @@
         </label>
       </div>
 
-      <!-- بيانات العميل والدفع وحالة الفاتورة -->
-      <div class="form-grid form-grid-3 top-gap">
-        <label class="field">
-          <span>اسم العميل <small>(اختياري)</small></span>
-          <input id="customerName" maxlength="120" autocomplete="off" placeholder="أدخل اسم العميل أو اتركه فارغًا">
-          <small class="hint">يظهر في الفاتورة والطباعة عند إدخاله.</small>
-        </label>
-
+      <!-- بيانات الدفع وحالة الفاتورة -->
+      <div class="form-grid form-grid-2 top-gap">
         <label class="field">
           <span>طريقة الدفع</span>
           <select id="paymentMethod">
@@ -161,6 +154,7 @@
             <option value="cash">نقدي</option>
             <option value="transfer">تحويل بنكي</option>
             <option value="card">شبكة / بطاقة</option>
+            <option value="bnpl_apps">بيع آجل عبر التطبيقات</option>
           </select>
           <small class="hint">تظهر في الفاتورة المطبوعة و PDF.</small>
         </label>
@@ -174,6 +168,27 @@
             تاريخ الإنشاء وآخر تعديل يُسجلان تلقائيًا بشكل مستقل عن تاريخ البيع.
           </small>
         </div>
+      </div>
+
+      <!-- حقول البيع الآجل عبر التطبيقات -->
+      <div class="form-grid form-grid-2 top-gap" id="bnplFieldsWrap" hidden>
+        <label class="field">
+          <span>اسم تطبيق البيع الآجل</span>
+          <select id="bnplAppSelect">
+            <option value="">— اختر التطبيق —</option>
+            <option value="تمارا">تمارا</option>
+            <option value="تابي">تابي</option>
+            <option value="إمكان">إمكان</option>
+            <option value="mis pay">mis pay</option>
+            <option value="كوارا">كوارا</option>
+            <option value="أخرى">أخرى</option>
+          </select>
+        </label>
+
+        <label class="field" id="bnplCustomWrap" hidden>
+          <span>اسم التطبيق (يدوي)</span>
+          <input id="bnplCustomApp" maxlength="80" autocomplete="off" placeholder="اكتب اسم تطبيق البيع الآجل">
+        </label>
       </div>
 
       <!-- الملاحظات الإضافية -->
@@ -246,7 +261,7 @@
 
       <!-- سياسة الاستبدال والاسترجاع في نهاية بنود الفاتورة -->
       <label class="field top-gap">
-        <span>سياسة الاستبدال والاسترجاع <small>(تظهر تلقائيًا في الفوتر — قابلة للتعديل)</small></span>
+        <span>سياسة الاستبدال والاسترجاع <small>(تظهر تلقائيًا في أسفل الفاتورة — قابلة للتعديل)</small></span>
         <textarea id="invoiceTerms" rows="4" maxlength="1500" placeholder="سياسة الاستبدال والاسترجاع..."></textarea>
       </label>
     </section>
@@ -375,7 +390,7 @@
       <div class="modal-body">
         <label class="field history-search-field">
           <span>بحث في الفواتير المحفوظة</span>
-          <input id="historySearch" placeholder="ابحث برقم الفاتورة أو اسم العميل أو تاريخ البيع">
+          <input id="historySearch" placeholder="ابحث برقم الفاتورة أو طريقة الدفع أو تاريخ البيع">
         </label>
         <div class="history-list history-list-inner" id="historyList"></div>
       </div>
