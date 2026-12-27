@@ -1375,6 +1375,7 @@
     async renderPrint(data) {
       const effectiveLogo = data.logoDataUrl || Invoice.state.logoDataUrl || '';
       const hasTax = Number(data.taxRate) > 0 && Number(data.totals.tax) > 0;
+      const paymentDisplay = Utils.getPaymentDisplay(data) || '—';
 
       const rows = data.items.map((item, index) => {
         const v = Invoice.calculateItem(item, data.taxRate, data.taxIncluded);
@@ -1394,27 +1395,17 @@
         ? `<img class="print-logo" src="${effectiveLogo}" alt="شعار المنشأة">`
         : `<div class="print-logo-placeholder">${Utils.escapeHtml(BUSINESS.name.charAt(0))}</div>`;
 
-      const vatInfo = data.vatNumber
-        ? `<div class="info-line"><span class="info-label">الرقم الضريبي</span><span class="info-value">${Utils.escapeHtml(data.vatNumber)}</span></div>`
-        : '';
+      const notesBlock = `
+        <div class="print-notes-box">
+          <div class="notes-title">ملاحظات</div>
+          <div class="notes-body">${data.notes ? Utils.escapeHtml(data.notes).replace(/\r?\n/g, '<br>') : '—'}</div>
+        </div>`;
 
-      const paymentDisplay = Utils.getPaymentDisplay(data);
-      const paymentInfo = paymentDisplay
-        ? `<div class="info-line"><span class="info-label">طريقة الدفع</span><span class="info-value rtl-text">${Utils.escapeHtml(paymentDisplay)}</span></div>`
+      const taxRows = hasTax
+        ? `<tr><td>المجموع قبل الضريبة</td><td>${Utils.formatMoney(data.totals.subtotal)}</td></tr>
+           <tr><td>ضريبة القيمة المضافة (${Utils.formatNumber(data.taxRate)}%)</td><td>${Utils.formatMoney(data.totals.tax)}</td></tr>`
         : '';
-
-      const notesBlock = data.notes
-        ? `<div class="print-notes">
-             <div class="notes-title">ملاحظات إضافية</div>
-             <div class="notes-body">${Utils.escapeHtml(data.notes).replace(/\r?\n/g, '<br>')}</div>
-           </div>`
-        : '';
-
-      const taxSummary = hasTax
-        ? `<div class="sum-row"><span>المجموع قبل الضريبة</span><span>${Utils.formatMoney(data.totals.subtotal)}</span></div>
-           <div class="sum-row"><span>ضريبة القيمة المضافة (${Utils.formatNumber(data.taxRate)}%)</span><span>${Utils.formatMoney(data.totals.tax)}</span></div>`
-        : '';
-      const totalLabel = hasTax ? 'الإجمالي شامل الضريبة' : 'الإجمالي';
+      const totalLabel = hasTax ? 'الإجمالي مع الضريبة' : 'الإجمالي';
 
       const cleanTerms = Utils.stripDuplicatePolicyHeading(data.terms || '');
       const policyBlock = cleanTerms
@@ -1429,27 +1420,39 @@
         <div class="print-sheet">
           <div class="print-content-body">
             <header class="print-header">
-              <div class="print-header-logo">${logo}</div>
-              <div class="print-header-center">
+              <div class="print-header-ar">
                 <div class="print-company-name">${Utils.escapeHtml(BUSINESS.name)}</div>
-                <div class="print-company-meta">س.ت ${Utils.escapeHtml(BUSINESS.commercialRegistration)} — ${Utils.escapeHtml(BUSINESS.address)}</div>
+                <div class="print-company-meta">${Utils.escapeHtml(BUSINESS.address)}</div>
+                <div class="print-company-meta">س.ت: ${Utils.escapeHtml(BUSINESS.commercialRegistration)}${data.vatNumber ? ` — الرقم الضريبي: ${Utils.escapeHtml(data.vatNumber)}` : ''}</div>
               </div>
-              <div class="print-header-right">
-                <div class="print-title-badge">${Utils.escapeHtml(data.title || 'فاتورة مبيعات')}</div>
-                <div class="print-number">${Utils.escapeHtml(data.number)}</div>
+              <div class="print-header-logo">${logo}</div>
+              <div class="print-header-en">
+                <div class="print-company-name">Yousef Eid Al-Mutairi Auto Parts Est.</div>
+                <div class="print-company-meta">Industrial Area, Hafar Al-Batin 39925</div>
+                <div class="print-company-meta">CR: ${Utils.escapeHtml(BUSINESS.commercialRegistration)}</div>
               </div>
             </header>
 
-            <section class="print-meta-grid">
-              <div class="print-meta-col">
-                <div class="info-line"><span class="info-label">تاريخ البيع</span><span class="info-value">${Utils.escapeHtml(Utils.formatDate(data.date))}</span></div>
-                <div class="info-line"><span class="info-label">وقت البيع</span><span class="info-value">${Utils.escapeHtml(Utils.formatTime(data.time))}</span></div>
-              </div>
-              <div class="print-meta-col">
-                ${paymentInfo}
-                ${vatInfo}
-              </div>
-            </section>
+            <div class="print-doc-bar">${Utils.escapeHtml(data.title || 'فاتورة مبيعات')}</div>
+
+            <table class="print-meta-table">
+              <tbody>
+                <tr>
+                  <td class="meta-lbl">رقم الفاتورة</td>
+                  <td class="meta-val" dir="ltr">${Utils.escapeHtml(data.number)}</td>
+                  <td class="meta-lbl">تاريخ البيع</td>
+                  <td class="meta-val" dir="ltr">${Utils.escapeHtml(Utils.formatDate(data.date))}</td>
+                  <td class="meta-lbl">وقت البيع</td>
+                  <td class="meta-val" dir="ltr">${Utils.escapeHtml(Utils.formatTime(data.time))}</td>
+                </tr>
+                <tr>
+                  <td class="meta-lbl">طريقة الدفع</td>
+                  <td class="meta-val" colspan="3">${Utils.escapeHtml(paymentDisplay)}</td>
+                  <td class="meta-lbl">الرقم الضريبي</td>
+                  <td class="meta-val" dir="ltr">${Utils.escapeHtml(data.vatNumber || '—')}</td>
+                </tr>
+              </tbody>
+            </table>
 
             <table class="print-table">
               <thead>
@@ -1466,17 +1469,18 @@
               <tbody>${rows}</tbody>
             </table>
 
-            <section class="print-summary-section">
-              <div class="print-summary-box">
-                ${taxSummary}
-                <div class="sum-row sum-total">
-                  <span>${totalLabel}</span>
-                  <span>${Utils.formatMoney(data.totals.total)}</span>
-                </div>
-              </div>
-            </section>
-
-            ${notesBlock}
+            <div class="print-summary-grid">
+              ${notesBlock}
+              <table class="print-totals-table">
+                <tbody>
+                  ${taxRows}
+                  <tr class="grand-row">
+                    <td>${totalLabel}</td>
+                    <td>${Utils.formatMoney(data.totals.total)}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
 
           <div class="print-bottom-anchor">
@@ -1491,6 +1495,7 @@
 
       return container.querySelector('.print-sheet');
     },
+
 
     async createPdfBlob(data) {
       if (!window.html2canvas || !window.jspdf?.jsPDF) {
