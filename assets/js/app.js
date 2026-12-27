@@ -1,11 +1,11 @@
 /**
  * ============================================================
  *  نظام فواتير ومخزون - مؤسسة يوسف عيد المطيري
- *  الإصدار V4.1
+ *  الإصدار V4.2
  *  - بدون QR/باركود
- *  - سياسة استبدال واسترجاع في الفوتر
- *  - تصميم فاتورة احترافي
- *  - طريقة الدفع + ملاحظات إضافية
+ *  - سياسة استبدال واسترجاع مثبتة في أسفل الفاتورة
+ *  - حذف اسم العميل من الواجهة والطباعة
+ *  - طريقة الدفع: بيع آجل عبر التطبيقات + اختيار التطبيق + أخرى
  *  - إزالة التوقيعات من الفاتورة
  * ============================================================
  */
@@ -23,8 +23,7 @@
     address: 'C2MH+P5، الصناعية، حفر الباطن 39925'
   });
 
-  const DEFAULT_TERMS = `سياسة الاستبدال والاسترجاع:
-• يحق للعميل استبدال أو استرجاع القطعة خلال (3) أيام من تاريخ الشراء، بشرط إحضار أصل الفاتورة.
+  const DEFAULT_TERMS = `• يحق للعميل استبدال أو استرجاع القطعة خلال (3) أيام من تاريخ الشراء، بشرط إحضار أصل الفاتورة.
 • يشترط أن تكون القطعة بحالتها الأصلية السليمة (جديدة وغير مستخدمة أو مركبة)، وبكامل ملحقاتها وتغليفها الأصلي (الكرتون/الغلاف) دون تلف أو اتساخ أو آثار زيوت وشحوم.
 • القطع الكهربائية والإلكترونية لا تُسترجع ولا تُستبدل بعد خروجها من المحل أو فتح غلافها، إلا في حال ثبوت وجود عيب مصنعي.
 • في حال وجود عيب مصنعي أو عدم مطابقة القطعة للمركبة بناءً على خطأ البائع، يلتزم المحل بالاستبدال أو إرجاع كامل المبلغ وفق أنظمة وزارة التجارة.`;
@@ -43,8 +42,18 @@
   const PAYMENT_LABELS = Object.freeze({
     cash: 'نقدي',
     transfer: 'تحويل بنكي',
-    card: 'شبكة / بطاقة'
+    card: 'شبكة / بطاقة',
+    bnpl_apps: 'بيع آجل عبر التطبيقات'
   });
+
+  const BNPL_PRESET_APPS = Object.freeze([
+    'تمارا',
+    'تابي',
+    'إمكان',
+    'mis pay',
+    'كوارا',
+    'أخرى'
+  ]);
 
   // ============================================================
   //  وحدة التخزين
@@ -89,6 +98,13 @@
       const invoiceId = String(entry.invoiceId || entry.id || '').trim() ||
         `inv-legacy-${String(entry.number || fallbackIndex).replace(/[^a-zA-Z0-9_-]/g, '')}-${createdAt}`;
 
+      const paymentMethod = String(entry.paymentMethod || '');
+      let bnplApp = String(entry.bnplApp || '').trim();
+      let bnplCustomApp = String(entry.bnplCustomApp || '').trim();
+      if (paymentMethod === 'bnpl_apps' && !bnplApp && bnplCustomApp) {
+        bnplApp = 'أخرى';
+      }
+
       return {
         ...entry,
         version: Number(entry.version) || 2,
@@ -99,13 +115,15 @@
         date: String(entry.date || Utils.todayIso()),
         time: String(entry.time || Utils.currentTimeIso()),
         customerName: String(entry.customerName || '').trim(),
-        paymentMethod: String(entry.paymentMethod || ''),
+        paymentMethod,
+        bnplApp,
+        bnplCustomApp,
         notes: String(entry.notes || ''),
         whatsappNumber: Utils.normalizeWhatsapp(entry.whatsappNumber || ''),
         vatNumber: String(entry.vatNumber || '').replace(/\D/g, '').slice(0, 15),
         taxRate: Utils.clamp(entry.taxRate ?? 15, 0, 100),
         taxIncluded: entry.taxIncluded !== false,
-        terms: String(entry.terms || ''),
+        terms: Utils.stripDuplicatePolicyHeading(String(entry.terms || '')),
         inventoryCommitted: Boolean(entry.inventoryCommitted),
         inventoryCommittedAt: String(entry.inventoryCommittedAt || ''),
         items,
@@ -267,6 +285,26 @@
         .replaceAll("'", '&#039;');
     },
 
+    stripDuplicatePolicyHeading(text) {
+      return String(text || '')
+        .replace(/^\s*سياسة الاستبدال والاسترجاع\s*:?\s*(\r?\n)+/u, '')
+        .trim();
+    },
+
+    getPaymentDisplay(data) {
+      const method = String(data?.paymentMethod || '');
+      const baseLabel = PAYMENT_LABELS[method] || method || '';
+      if (method !== 'bnpl_apps') return baseLabel;
+
+      const selectedApp = String(data?.bnplApp || '').trim();
+      const customApp = String(data?.bnplCustomApp || '').trim();
+      const appName = selectedApp === 'أخرى'
+        ? (customApp || 'أخرى')
+        : (selectedApp || customApp);
+
+      return appName ? `${baseLabel} — ${appName}` : baseLabel;
+    },
+
     downloadBlob(blob, fileName) {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -315,8 +353,11 @@
         invoiceNumber: document.getElementById('invoiceNumber'),
         invoiceDate: document.getElementById('invoiceDate'),
         invoiceTime: document.getElementById('invoiceTime'),
-        customerName: document.getElementById('customerName'),
         paymentMethod: document.getElementById('paymentMethod'),
+        bnplFieldsWrap: document.getElementById('bnplFieldsWrap'),
+        bnplAppSelect: document.getElementById('bnplAppSelect'),
+        bnplCustomWrap: document.getElementById('bnplCustomWrap'),
+        bnplCustomApp: document.getElementById('bnplCustomApp'),
         invoiceModeStatus: document.getElementById('invoiceModeStatus'),
         invoiceTimestampsHint: document.getElementById('invoiceTimestampsHint'),
         whatsappNumber: document.getElementById('whatsappNumber'),
@@ -431,6 +472,18 @@
       f.productStock.value = '0';
       f.productMinStock.value = '2';
       f.productName.focus();
+    },
+
+    syncBnplUI() {
+      const f = this.els;
+      const isBnpl = f.paymentMethod.value === 'bnpl_apps';
+      f.bnplFieldsWrap.hidden = !isBnpl;
+      if (!isBnpl) {
+        f.bnplCustomWrap.hidden = true;
+        return;
+      }
+      const isOther = f.bnplAppSelect.value === 'أخرى';
+      f.bnplCustomWrap.hidden = !isOther;
     }
   };
 
@@ -721,27 +774,36 @@
     },
 
     getInvoiceData() {
+      const f = UI.els;
       const totals = this.getTotals();
       const nowIso = new Date().toISOString();
       const invoiceId = this.state.editingInvoiceId || this.state.activeInvoiceId || Utils.makeId('inv');
       const createdAt = this.state.createdAt || nowIso;
 
+      const paymentMethod = f.paymentMethod.value || '';
+      const bnplApp = paymentMethod === 'bnpl_apps' ? (f.bnplAppSelect.value || '') : '';
+      const bnplCustomApp = paymentMethod === 'bnpl_apps' && bnplApp === 'أخرى'
+        ? f.bnplCustomApp.value.trim()
+        : '';
+
       return {
         version: 2,
         invoiceId,
         id: invoiceId,
-        title: UI.els.invoiceTitle.value.trim() || 'فاتورة مبيعات',
-        number: UI.els.invoiceNumber.value.trim() || Utils.generateInvoiceNumber(),
-        date: UI.els.invoiceDate.value || Utils.todayIso(),
-        time: UI.els.invoiceTime.value || Utils.currentTimeIso(),
-        customerName: UI.els.customerName.value.trim(),
-        paymentMethod: UI.els.paymentMethod.value || '',
-        notes: UI.els.invoiceNotes.value.trim(),
-        whatsappNumber: Utils.normalizeWhatsapp(UI.els.whatsappNumber.value),
-        vatNumber: UI.els.sellerVatNumber.value.trim(),
-        taxRate: Utils.clamp(UI.els.taxRate.value, 0, 100),
-        taxIncluded: UI.els.taxIncluded.checked,
-        terms: UI.els.invoiceTerms.value.trim(),
+        title: f.invoiceTitle.value.trim() || 'فاتورة مبيعات',
+        number: f.invoiceNumber.value.trim() || Utils.generateInvoiceNumber(),
+        date: f.invoiceDate.value || Utils.todayIso(),
+        time: f.invoiceTime.value || Utils.currentTimeIso(),
+        customerName: '',
+        paymentMethod,
+        bnplApp,
+        bnplCustomApp,
+        notes: f.invoiceNotes.value.trim(),
+        whatsappNumber: Utils.normalizeWhatsapp(f.whatsappNumber.value),
+        vatNumber: f.sellerVatNumber.value.trim(),
+        taxRate: Utils.clamp(f.taxRate.value, 0, 100),
+        taxIncluded: f.taxIncluded.checked,
+        terms: Utils.stripDuplicatePolicyHeading(f.invoiceTerms.value),
         logoDataUrl: this.state.logoDataUrl,
         inventoryCommitted: Boolean(this.state.invoiceCommitted),
         inventoryCommittedAt: this.state.inventoryCommittedAt || '',
@@ -766,6 +828,19 @@
         UI.showStatus('أدخل رقم الفاتورة.', true);
         f.invoiceNumber.focus();
         return false;
+      }
+      if (f.paymentMethod.value === 'bnpl_apps') {
+        const app = f.bnplAppSelect.value;
+        if (!app) {
+          UI.showStatus('اختر اسم تطبيق البيع الآجل.', true);
+          f.bnplAppSelect.focus();
+          return false;
+        }
+        if (app === 'أخرى' && !f.bnplCustomApp.value.trim()) {
+          UI.showStatus('اكتب اسم تطبيق البيع الآجل يدويًا.', true);
+          f.bnplCustomApp.focus();
+          return false;
+        }
       }
       const hasValidItem = this.state.items.some(item =>
         (item.description.trim() || item.partNumber.trim()) &&
@@ -825,11 +900,10 @@
       if ((beforeEntry.date || '') !== (afterData.date || '') || (beforeEntry.time || '') !== (afterData.time || '')) {
         changes.push(`تغيير تاريخ/وقت البيع من ${beforeEntry.date} ${beforeEntry.time} إلى ${afterData.date} ${afterData.time}`);
       }
-      if ((beforeEntry.customerName || '') !== (afterData.customerName || '')) {
-        changes.push(`تغيير اسم العميل من "${beforeEntry.customerName || 'فارغ'}" إلى "${afterData.customerName || 'فارغ'}"`);
-      }
-      if ((beforeEntry.paymentMethod || '') !== (afterData.paymentMethod || '')) {
-        changes.push(`تغيير طريقة الدفع من "${PAYMENT_LABELS[beforeEntry.paymentMethod] || 'بدون'}" إلى "${PAYMENT_LABELS[afterData.paymentMethod] || 'بدون'}"`);
+      const beforePay = Utils.getPaymentDisplay(beforeEntry) || 'بدون';
+      const afterPay = Utils.getPaymentDisplay(afterData) || 'بدون';
+      if (beforePay !== afterPay) {
+        changes.push(`تغيير طريقة الدفع من "${beforePay}" إلى "${afterPay}"`);
       }
       if ((beforeEntry.notes || '') !== (afterData.notes || '')) {
         changes.push('تحديث الملاحظات الإضافية');
@@ -877,8 +951,9 @@
         title: entry.title,
         date: entry.date,
         time: entry.time,
-        customerName: entry.customerName || '',
         paymentMethod: entry.paymentMethod || '',
+        bnplApp: entry.bnplApp || '',
+        bnplCustomApp: entry.bnplCustomApp || '',
         notes: entry.notes || '',
         vatNumber: entry.vatNumber || '',
         taxRate: entry.taxRate,
@@ -925,7 +1000,6 @@
             if (diff === 0) continue;
 
             const product = Inventory.find(productId);
-
             if (!product) {
               console.warn(`[persistInvoice] المنتج ${productId} محذوف من المخزون — تم تجاوز تسوية الكمية (${diff})`);
               continue;
@@ -1002,6 +1076,7 @@
 
         const record = {
           ...data,
+          customerName: '',
           invoiceId: existingEntry?.invoiceId || targetId,
           id: existingEntry?.invoiceId || targetId,
           createdAt,
@@ -1074,14 +1149,33 @@
       f.invoiceNumber.value = entry.number || Utils.generateInvoiceNumber();
       f.invoiceDate.value = entry.date || Utils.todayIso();
       f.invoiceTime.value = entry.time || Utils.currentTimeIso();
-      f.customerName.value = entry.customerName || '';
       f.paymentMethod.value = entry.paymentMethod || '';
+
+      if (entry.paymentMethod === 'bnpl_apps') {
+        const savedApp = String(entry.bnplApp || '').trim();
+        const savedCustom = String(entry.bnplCustomApp || '').trim();
+        if (BNPL_PRESET_APPS.includes(savedApp)) {
+          f.bnplAppSelect.value = savedApp;
+          f.bnplCustomApp.value = savedApp === 'أخرى' ? savedCustom : '';
+        } else if (savedCustom || savedApp) {
+          f.bnplAppSelect.value = 'أخرى';
+          f.bnplCustomApp.value = savedCustom || savedApp;
+        } else {
+          f.bnplAppSelect.value = '';
+          f.bnplCustomApp.value = '';
+        }
+      } else {
+        f.bnplAppSelect.value = '';
+        f.bnplCustomApp.value = '';
+      }
+      UI.syncBnplUI();
+
       f.invoiceNotes.value = entry.notes || '';
       f.whatsappNumber.value = entry.whatsappNumber || '';
       f.sellerVatNumber.value = String(entry.vatNumber || '').replace(/\D/g, '').slice(0, 15);
       f.taxRate.value = String(entry.taxRate ?? 0);
       f.taxIncluded.checked = entry.taxIncluded !== false;
-      f.invoiceTerms.value = entry.terms || '';
+      f.invoiceTerms.value = Utils.stripDuplicatePolicyHeading(entry.terms || '');
 
       this.state.activeInvoiceId = entry.invoiceId;
       this.state.editingInvoiceId = entry.invoiceId;
@@ -1131,13 +1225,16 @@
       f.invoiceNumber.value = Utils.generateInvoiceNumber();
       f.invoiceDate.value = Utils.todayIso();
       f.invoiceTime.value = Utils.currentTimeIso();
-      f.customerName.value = '';
       f.paymentMethod.value = '';
+      f.bnplAppSelect.value = '';
+      f.bnplCustomApp.value = '';
+      UI.syncBnplUI();
+
       f.invoiceNotes.value = '';
       f.whatsappNumber.value = '';
 
       const savedSettings = Storage.read(STORAGE_KEYS.settings, null);
-      f.invoiceTerms.value = String(savedSettings?.terms || DEFAULT_TERMS);
+      f.invoiceTerms.value = Utils.stripDuplicatePolicyHeading(savedSettings?.terms || DEFAULT_TERMS);
 
       const hasVat = /^\d{15}$/.test(f.sellerVatNumber.value.trim());
       f.taxRate.value = hasVat ? '15' : '0';
@@ -1165,7 +1262,7 @@
         taxRate: Utils.clamp(UI.els.taxRate.value, 0, 100),
         taxIncluded: UI.els.taxIncluded.checked,
         invoiceTitle: UI.els.invoiceTitle.value,
-        terms: UI.els.invoiceTerms.value,
+        terms: Utils.stripDuplicatePolicyHeading(UI.els.invoiceTerms.value),
         logoDataUrl: this.state.logoDataUrl
       };
       Storage.write(STORAGE_KEYS.settings, settings);
@@ -1196,7 +1293,7 @@
       }
 
       f.invoiceTitle.value = String(saved.invoiceTitle || 'فاتورة مبيعات');
-      f.invoiceTerms.value = String(saved.terms || DEFAULT_TERMS);
+      f.invoiceTerms.value = Utils.stripDuplicatePolicyHeading(saved.terms || DEFAULT_TERMS);
       this.state.logoDataUrl = String(saved.logoDataUrl || '');
       this.updateLogoPreview();
     },
@@ -1270,9 +1367,8 @@
   };
 
   // ============================================================
-  //  الطباعة وإنشاء PDF (تصميم احترافي — بدون QR — بدون توقيعات)
-  //  ترتيب المحتوى:
-  //    header → meta → table → summary → notes → policy → footer
+  //  الطباعة وإنشاء PDF (تصميم احترافي — بدون عميل — بدون توقيعات)
+  //  سياسة الاستبدال والاسترجاع مثبتة في أسفل الصفحة الأخيرة
   // ============================================================
 
   const Print = {
@@ -1302,11 +1398,9 @@
         ? `<div class="info-line"><span class="info-label">الرقم الضريبي</span><span class="info-value">${Utils.escapeHtml(data.vatNumber)}</span></div>`
         : '';
 
-      const customerInfo = `<div class="info-line"><span class="info-label">العميل</span><span class="info-value${data.customerName ? '' : ' info-muted'}">${data.customerName ? Utils.escapeHtml(data.customerName) : '—'}</span></div>`;
-
-      const paymentLabel = PAYMENT_LABELS[data.paymentMethod] || data.paymentMethod || '';
-      const paymentInfo = paymentLabel
-        ? `<div class="info-line"><span class="info-label">طريقة الدفع</span><span class="info-value">${Utils.escapeHtml(paymentLabel)}</span></div>`
+      const paymentDisplay = Utils.getPaymentDisplay(data);
+      const paymentInfo = paymentDisplay
+        ? `<div class="info-line"><span class="info-label">طريقة الدفع</span><span class="info-value rtl-text">${Utils.escapeHtml(paymentDisplay)}</span></div>`
         : '';
 
       const notesBlock = data.notes
@@ -1322,75 +1416,77 @@
         : '';
       const totalLabel = hasTax ? 'الإجمالي شامل الضريبة' : 'الإجمالي';
 
-      const policyBlock = data.terms
+      const cleanTerms = Utils.stripDuplicatePolicyHeading(data.terms || '');
+      const policyBlock = cleanTerms
         ? `<section class="print-policy">
              <div class="policy-title">سياسة الاستبدال والاسترجاع</div>
-             <div class="policy-body">${Utils.escapeHtml(data.terms).replace(/\r?\n/g, '<br>')}</div>
+             <div class="policy-body">${Utils.escapeHtml(cleanTerms).replace(/\r?\n/g, '<br>')}</div>
            </section>`
         : '';
 
       const container = UI.els.invoicePrintContainer;
       container.innerHTML = `
         <div class="print-sheet">
-
-          <header class="print-header">
-            <div class="print-header-logo">${logo}</div>
-            <div class="print-header-center">
-              <div class="print-company-name">${Utils.escapeHtml(BUSINESS.name)}</div>
-              <div class="print-company-meta">س.ت ${Utils.escapeHtml(BUSINESS.commercialRegistration)} — ${Utils.escapeHtml(BUSINESS.address)}</div>
-            </div>
-            <div class="print-header-right">
-              <div class="print-title-badge">${Utils.escapeHtml(data.title || 'فاتورة مبيعات')}</div>
-              <div class="print-number">${Utils.escapeHtml(data.number)}</div>
-            </div>
-          </header>
-
-          <section class="print-meta-grid">
-            <div class="print-meta-col">
-              <div class="info-line"><span class="info-label">تاريخ البيع</span><span class="info-value">${Utils.escapeHtml(Utils.formatDate(data.date))}</span></div>
-              <div class="info-line"><span class="info-label">وقت البيع</span><span class="info-value">${Utils.escapeHtml(Utils.formatTime(data.time))}</span></div>
-              ${paymentInfo}
-            </div>
-            <div class="print-meta-col">
-              ${customerInfo}
-              ${vatInfo}
-            </div>
-          </section>
-
-          <table class="print-table">
-            <thead>
-              <tr>
-                <th class="col-num">#</th>
-                <th class="col-part">رقم القطعة</th>
-                <th class="col-desc">الوصف</th>
-                <th class="col-qty">الكمية</th>
-                <th class="col-price">سعر الوحدة</th>
-                ${hasTax ? '<th class="col-money">قبل الضريبة</th><th class="col-money">الضريبة</th>' : ''}
-                <th class="col-total">الإجمالي</th>
-              </tr>
-            </thead>
-            <tbody>${rows}</tbody>
-          </table>
-
-          <section class="print-summary-section">
-            <div class="print-summary-box">
-              ${taxSummary}
-              <div class="sum-row sum-total">
-                <span>${totalLabel}</span>
-                <span>${Utils.formatMoney(data.totals.total)}</span>
+          <div class="print-content-body">
+            <header class="print-header">
+              <div class="print-header-logo">${logo}</div>
+              <div class="print-header-center">
+                <div class="print-company-name">${Utils.escapeHtml(BUSINESS.name)}</div>
+                <div class="print-company-meta">س.ت ${Utils.escapeHtml(BUSINESS.commercialRegistration)} — ${Utils.escapeHtml(BUSINESS.address)}</div>
               </div>
-            </div>
-          </section>
+              <div class="print-header-right">
+                <div class="print-title-badge">${Utils.escapeHtml(data.title || 'فاتورة مبيعات')}</div>
+                <div class="print-number">${Utils.escapeHtml(data.number)}</div>
+              </div>
+            </header>
 
-          ${notesBlock}
+            <section class="print-meta-grid">
+              <div class="print-meta-col">
+                <div class="info-line"><span class="info-label">تاريخ البيع</span><span class="info-value">${Utils.escapeHtml(Utils.formatDate(data.date))}</span></div>
+                <div class="info-line"><span class="info-label">وقت البيع</span><span class="info-value">${Utils.escapeHtml(Utils.formatTime(data.time))}</span></div>
+              </div>
+              <div class="print-meta-col">
+                ${paymentInfo}
+                ${vatInfo}
+              </div>
+            </section>
 
-          ${policyBlock}
+            <table class="print-table">
+              <thead>
+                <tr>
+                  <th class="col-num">#</th>
+                  <th class="col-part">رقم القطعة</th>
+                  <th class="col-desc">الوصف</th>
+                  <th class="col-qty">الكمية</th>
+                  <th class="col-price">سعر الوحدة</th>
+                  ${hasTax ? '<th class="col-money">قبل الضريبة</th><th class="col-money">الضريبة</th>' : ''}
+                  <th class="col-total">الإجمالي</th>
+                </tr>
+              </thead>
+              <tbody>${rows}</tbody>
+            </table>
 
-          <footer class="print-footer">
-            <span>${Utils.escapeHtml(BUSINESS.name)}</span>
-            <span>•</span>
-            <span>س.ت ${Utils.escapeHtml(BUSINESS.commercialRegistration)}</span>
-          </footer>
+            <section class="print-summary-section">
+              <div class="print-summary-box">
+                ${taxSummary}
+                <div class="sum-row sum-total">
+                  <span>${totalLabel}</span>
+                  <span>${Utils.formatMoney(data.totals.total)}</span>
+                </div>
+              </div>
+            </section>
+
+            ${notesBlock}
+          </div>
+
+          <div class="print-bottom-anchor">
+            ${policyBlock}
+            <footer class="print-footer">
+              <span>${Utils.escapeHtml(BUSINESS.name)}</span>
+              <span>•</span>
+              <span>س.ت ${Utils.escapeHtml(BUSINESS.commercialRegistration)}</span>
+            </footer>
+          </div>
         </div>`;
 
       return container.querySelector('.print-sheet');
@@ -1423,16 +1519,13 @@
         const pageHeightMm = 297;
         const pageHeightPx = Math.floor(canvas.width * pageHeightMm / pageWidthMm);
 
-        // إذا كانت الفاتورة أقصر من صفحة واحدة — نوسّطها عموديًا
         if (canvas.height <= pageHeightPx) {
           const contentHeightMm = canvas.height * pageWidthMm / canvas.width;
-          const topMarginMm = Math.max(0, (pageHeightMm - contentHeightMm) / 2);
           const imageData = canvas.toDataURL('image/jpeg', 0.94);
-          pdf.addImage(imageData, 'JPEG', 0, topMarginMm, pageWidthMm, contentHeightMm, undefined, 'FAST');
+          pdf.addImage(imageData, 'JPEG', 0, 0, pageWidthMm, contentHeightMm, undefined, 'FAST');
           return pdf.output('blob');
         }
 
-        // فواتير متعددة الصفحات — تقسيم عادي من الأعلى
         let offsetY = 0;
         let page = 0;
         while (offsetY < canvas.height) {
@@ -1469,11 +1562,9 @@
         `تاريخ البيع: ${Utils.formatDate(data.date)}`,
         `الوقت: ${Utils.formatTime(data.time)}`
       ];
-      if (data.customerName) {
-        lines.push(`العميل: ${data.customerName}`);
-      }
-      if (PAYMENT_LABELS[data.paymentMethod]) {
-        lines.push(`طريقة الدفع: ${PAYMENT_LABELS[data.paymentMethod]}`);
+      const paymentDisplay = Utils.getPaymentDisplay(data);
+      if (paymentDisplay) {
+        lines.push(`طريقة الدفع: ${paymentDisplay}`);
       }
       lines.push(`الإجمالي: ${Utils.formatMoney(data.totals.total)}`);
       lines.push('تم تجهيز ملف الفاتورة بصيغة PDF.');
@@ -1520,10 +1611,27 @@
       f.itemsBody.addEventListener('input', this.handleItemInput.bind(this));
       f.itemsBody.addEventListener('click', this.handleItemClick.bind(this));
 
-      [f.invoiceTitle, f.invoiceDate, f.invoiceTime, f.taxRate, f.invoiceTerms, f.invoiceNotes, f.paymentMethod].forEach(el =>
+      [f.invoiceTitle, f.invoiceDate, f.invoiceTime, f.taxRate, f.invoiceTerms, f.invoiceNotes, f.bnplCustomApp].forEach(el =>
         el.addEventListener('input', this.handleInvoiceChange.bind(this))
       );
-      f.customerName.addEventListener('input', () => { /* اسم العميل */ });
+
+      f.paymentMethod.addEventListener('change', () => {
+        if (f.paymentMethod.value !== 'bnpl_apps') {
+          f.bnplAppSelect.value = '';
+          f.bnplCustomApp.value = '';
+        }
+        UI.syncBnplUI();
+        this.handleInvoiceChange();
+      });
+
+      f.bnplAppSelect.addEventListener('change', () => {
+        if (f.bnplAppSelect.value !== 'أخرى') {
+          f.bnplCustomApp.value = '';
+        }
+        UI.syncBnplUI();
+        this.handleInvoiceChange();
+      });
+
       f.invoiceNumber.addEventListener('input', () => {
         Invoice.recalculate();
         Invoice.updateModeUI();
@@ -2071,7 +2179,7 @@
         ? allHistory.filter(entry =>
             Utils.normalizeSearch([
               entry.number,
-              entry.customerName,
+              Utils.getPaymentDisplay(entry),
               entry.date,
               entry.title,
               entry.totals?.total
@@ -2091,6 +2199,7 @@
         const revCount = Array.isArray(entry.revisionHistory) ? entry.revisionHistory.length : 0;
         const isEdited = revCount > 0;
         const isCurrentlyEditing = Invoice.state.editingInvoiceId === entry.invoiceId;
+        const paymentDisplay = Utils.getPaymentDisplay(entry);
 
         const div = document.createElement('article');
         div.className = `history-entry ${isCurrentlyEditing ? 'active-editing' : ''}`;
@@ -2106,7 +2215,7 @@
             <time>تاريخ البيع: <b dir="ltr">${Utils.escapeHtml(Utils.formatDate(entry.date))}</b></time>
           </div>
           <div class="history-entry-details">
-            ${entry.customerName ? `<span>العميل: <b>${Utils.escapeHtml(entry.customerName)}</b></span>` : '<span>العميل: غير محدد</span>'}
+            ${paymentDisplay ? `<span>الدفع: <b>${Utils.escapeHtml(paymentDisplay)}</b></span>` : ''}
             <span>الإجمالي: <b>${Utils.formatMoney(entry.totals?.total || 0)}</b></span>
             <span>${Array.isArray(entry.items) ? entry.items.length : 0} بند</span>
             <span>تاريخ الإنشاء: ${Utils.escapeHtml(Utils.formatDateTime(entry.createdAt))}</span>
